@@ -5,6 +5,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { assertSecretsDiffer, corsOptions, corsOrigins, env } from './config/env';
+import { jobsEnabled } from './common/jobs/jobs-enabled';
 
 async function bootstrap(): Promise<void> {
   // Load .env before schema validation. Node ≥ 20.12 built-in; no-op in
@@ -42,6 +43,7 @@ async function bootstrap(): Promise<void> {
 
   await app.listen(cfg.PORT);
   new Logger('bootstrap').log(`api listening on :${cfg.PORT}/${cfg.API_PREFIX}`);
+  new Logger('bootstrap').log(`scheduled jobs: ${jobsEnabled() ? 'on' : 'off'} (NODE_ENV=${cfg.NODE_ENV})`);
 }
 
 void bootstrap();

@@ -2,7 +2,6 @@ import { CanActivate, ExecutionContext, HttpStatus, Injectable } from '@nestjs/c
 import { Reflector } from '@nestjs/core';
 import { ERROR_CODES, type PermissionKey } from '@bobs-momo/shared';
 import { DomainError } from '../errors/domain.error';
-import { PERMISSION_HASHES, grantsFor } from '../permissions';
 import { IS_PUBLIC_KEY, PERMISSIONS_KEY } from '../decorators/permissions.decorator';
 import type { AuthedRequest } from '../types/request';
 
@@ -27,25 +26,16 @@ export class PermissionsGuard implements CanActivate {
       throw new DomainError(HttpStatus.UNAUTHORIZED, ERROR_CODES.AUTH_TOKEN_MISSING, 'Sign in to continue');
     }
 
-    // A role change or a release that edits the matrix invalidates the token
-    // now rather than in fifteen minutes.
-    if (user.permHash !== PERMISSION_HASHES[user.roleKey]) {
-      throw new DomainError(
-        HttpStatus.UNAUTHORIZED,
-        ERROR_CODES.AUTH_PERMISSIONS_STALE,
-        'Your access changed, sign in again',
-      );
-    }
-
-    const grants = grantsFor(user.roleKey);
-    const key = required.find((k) => k in grants);
+    // Resolved by AccessService in JwtAuthGuard: positions, overrides and
+    // module outlet access, or the system role. Never anything the client sent.
+    const grants = user.grants;
+    const key = required.find((k) => Object.hasOwn(grants, k));
     if (!key) {
-      throw new DomainError(HttpStatus.FORBIDDEN, ERROR_CODES.COMMON_FORBIDDEN, 'Not allowed', {
-        required,
-      });
+      throw new DomainError(HttpStatus.FORBIDDEN, ERROR_CODES.COMMON_FORBIDDEN, 'Not allowed');
     }
 
-    req.grant = { key, modifier: grants[key]! };
+    const g = grants[key]!;
+    req.grant = { key, modifier: g.modifier, allOutlets: g.allOutlets, outletIds: g.outletIds };
     return true;
   }
 }

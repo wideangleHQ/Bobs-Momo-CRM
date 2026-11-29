@@ -4,8 +4,10 @@ import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { OutletGuard } from './common/guards/outlet.guard';
 import { PermissionsGuard } from './common/guards/permissions.guard';
 import { RequestIdMiddleware } from './common/middleware/request-id.middleware';
+import { AccessModule } from './common/access/access.module';
 import { DocumentNumberModule } from './common/documents/document-number.module';
 import { IdempotencyModule } from './common/idempotency/idempotency.module';
+import { MetricsModule } from './common/metrics/metrics.controller';
 import { OutletCacheModule } from './common/outlets/outlet-cache.module';
 import { PrismaModule } from './common/prisma/prisma.module';
 import { RedisModule } from './common/redis/redis.module';
@@ -28,6 +30,7 @@ import { WorkforceModule } from './modules/workforce/workforce.module';
 // Wiring only. Keep imports alphabetical so two lanes adding a module merge cleanly.
 @Module({
   imports: [
+    AccessModule,
     AdminModule,
     AnalyticsModule,
     AuthModule,
@@ -37,6 +40,7 @@ import { WorkforceModule } from './modules/workforce/workforce.module';
     IdempotencyModule,
     InventoryModule,
     MessagingModule,
+    MetricsModule,
     NotificationsModule,
     OutletCacheModule,
     OutletsModule,

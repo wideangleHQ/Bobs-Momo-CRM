@@ -12,12 +12,13 @@ import {
 } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
-import { PERMISSIONS } from '@bobs-momo/shared';
 import {
+  apiGet,
   apiPost,
   refreshOnce,
   setAccessToken,
   setAuthLostHandler,
+  setProfileHandler,
   getAccessToken,
 } from './api';
 
@@ -25,11 +26,24 @@ export interface SessionUser {
   id: string;
   username: string;
   roleKey: string;
+  /** OWNER or ADMIN, else null. */
+  systemRole?: 'OWNER' | 'ADMIN' | null;
   employeeId: string | null;
   fullName: string;
   outletIds: string[];
   scope: 'ALL_OUTLETS' | 'OWN_OUTLET';
+  /**
+   * The keys this account can use, resolved by the server from its positions,
+   * overrides and outlet access. Navigation only; the API checks every request.
+   */
   permissions: Record<string, 'A' | 'O' | 'S'>;
+}
+
+/** "Owner", "Admin", or empty: positions are not shown to the account itself. */
+export function accountLabel(user: SessionUser): string {
+  if (user.systemRole === 'OWNER') return 'Owner';
+  if (user.systemRole === 'ADMIN') return 'Admin';
+  return '';
 }
 
 /**
@@ -116,9 +130,10 @@ function cachedNames(id: string): { username: string; fullName: string } | null 
 }
 
 /**
- * A hard reload loses the in-memory token, so the session is rebuilt from the
- * refreshed access token. The API has no /auth/me yet, and the claims carry
- * everything except the two display strings, which come from the tab cache.
+ * A first, permission-less session from the token, so the shell can render at
+ * once. Permissions are never derived in the browser: they come from /auth/me
+ * right after, which the server resolves from positions, overrides and outlet
+ * access.
  */
 function userFromToken(token: string): SessionUser | null {
   const c = readClaims(token);
@@ -132,8 +147,17 @@ function userFromToken(token: string): SessionUser | null {
     fullName: names?.fullName ?? names?.username ?? 'Signed in',
     outletIds: c.outletIds,
     scope: c.scope,
-    permissions: (PERMISSIONS[c.roleKey] ?? {}) as Record<string, 'A' | 'O' | 'S'>,
+    permissions: {},
   };
+}
+
+/** The server-resolved profile. Null when it cannot be read; the token session stays. */
+async function loadProfile(): Promise<SessionUser | null> {
+  try {
+    return await apiGet<SessionUser>('/auth/me');
+  } catch {
+    return null;
+  }
 }
 
 const SessionContext = createContext<SessionValue | null>(null);
@@ -145,6 +169,8 @@ export function AuthProvider(props: { children: ReactNode }) {
   const [mustReset, setMustReset] = useState(false);
   const [loading, setLoading] = useState(true);
   const booted = useRef(false);
+  // Set when a refresh response carried the profile, so boot can skip /auth/me.
+  const refreshedProfile = useRef<SessionUser | null>(null);
 
   const clear = useCallback(() => {
     setAccessToken(null);
@@ -166,6 +192,15 @@ export function AuthProvider(props: { children: ReactNode }) {
   }, [clear, router]);
 
   useEffect(() => {
+    setProfileHandler((profile) => {
+      const next = profile as SessionUser;
+      refreshedProfile.current = next;
+      cacheNames(next);
+      setUser(next);
+    });
+  }, []);
+
+  useEffect(() => {
     // Strict mode mounts twice in development; a second boot refresh would
     // rotate the token for no reason.
     if (booted.current) return;
@@ -174,9 +209,14 @@ export function AuthProvider(props: { children: ReactNode }) {
       const ok = await refreshOnce();
       const token = getAccessToken();
       if (ok && token) {
-        const restored = userFromToken(token);
-        setUser(restored);
         setMustReset(readClaims(token)?.mustReset ?? false);
+        // The refresh response normally carries the profile (handler above).
+        // Only an older API without it costs the extra /auth/me round trip.
+        if (!refreshedProfile.current) {
+          const profile = await loadProfile();
+          if (profile) cacheNames(profile);
+          setUser(profile ?? userFromToken(token));
+        }
       }
       setLoading(false);
     })();
@@ -209,6 +249,8 @@ export function AuthProvider(props: { children: ReactNode }) {
     });
     setAccessToken(res.accessToken);
     setMustReset(res.mustReset);
+    const profile = await loadProfile();
+    if (profile) setUser(profile);
   }, []);
 
   const value = useMemo<SessionValue>(

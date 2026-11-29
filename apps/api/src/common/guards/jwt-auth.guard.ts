@@ -7,6 +7,7 @@ import {
   IS_PUBLIC_KEY,
 } from '../decorators/permissions.decorator';
 import { TokenService } from '../../modules/auth/token.service';
+import { AccessService } from '../access/access.service';
 import type { AuthedRequest } from '../types/request';
 
 @Injectable()
@@ -14,6 +15,7 @@ export class JwtAuthGuard implements CanActivate {
   constructor(
     private readonly reflector: Reflector,
     private readonly tokens: TokenService,
+    private readonly access: AccessService,
   ) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
@@ -34,6 +36,28 @@ export class JwtAuthGuard implements CanActivate {
     } catch {
       throw new DomainError(HttpStatus.UNAUTHORIZED, ERROR_CODES.AUTH_TOKEN_EXPIRED, 'Your session expired');
     }
+
+    // The token says who; the server decides what. Status and access version
+    // are read on every request, so disabling an account, resetting its
+    // password or changing its access takes effect now, not at token expiry.
+    const access = await this.access.context(req.user.sub, req.user.av);
+    if (!access || access.status !== 'ACTIVE') {
+      throw new DomainError(
+        HttpStatus.UNAUTHORIZED,
+        ERROR_CODES.AUTH_ACCOUNT_DISABLED,
+        'This account is not active',
+      );
+    }
+    if (req.user.av !== access.version) {
+      throw new DomainError(
+        HttpStatus.UNAUTHORIZED,
+        ERROR_CODES.AUTH_PERMISSIONS_STALE,
+        'Your access changed, sign in again',
+      );
+    }
+    req.user.systemRole = access.systemRole;
+    req.user.fullAccess = access.fullAccess;
+    req.user.grants = access.grants;
 
     // A user who has not set their own password can reach exactly one endpoint.
     const allowMustReset = this.reflector.getAllAndOverride<boolean>(ALLOW_MUST_RESET_KEY, [

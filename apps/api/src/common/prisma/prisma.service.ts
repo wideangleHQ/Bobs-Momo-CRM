@@ -21,7 +21,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   private readonly logger = new Logger(PrismaService.name);
   private readonly poolDescription: string;
   private statsTimer: ReturnType<typeof setInterval> | undefined;
-  private stats = { queries: 0, slow: 0, maxMs: 0, totalMs: 0 };
+  private stats = { queries: 0, slow: 0, maxMs: 0, totalMs: 0, transactions: 0, rollbacks: 0 };
 
   constructor() {
     const url = withPoolParams(env().DATABASE_URL, {
@@ -45,6 +45,10 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     events.$on('query', (e) => {
       this.stats.queries++;
       this.stats.totalMs += e.duration;
+      // Transaction boundaries arrive as their own statements; counting them is
+      // free and shows how many writes were rolled back.
+      if (e.query === 'BEGIN') this.stats.transactions++;
+      else if (e.query === 'ROLLBACK') this.stats.rollbacks++;
       if (e.duration > this.stats.maxMs) this.stats.maxMs = e.duration;
       if (e.duration >= slowMs) {
         this.stats.slow++;
@@ -68,10 +72,10 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     // the worst statement without a metrics stack. Silent when idle.
     this.statsTimer = setInterval(() => {
       const s = this.stats;
-      this.stats = { queries: 0, slow: 0, maxMs: 0, totalMs: 0 };
+      this.stats = { queries: 0, slow: 0, maxMs: 0, totalMs: 0, transactions: 0, rollbacks: 0 };
       if (s.queries === 0) return;
       this.logger.log(
-        `db last 60s queries=${s.queries} avgMs=${Math.round(s.totalMs / s.queries)} maxMs=${s.maxMs} slow=${s.slow}`,
+        `db last 60s queries=${s.queries} avgMs=${Math.round(s.totalMs / s.queries)} maxMs=${s.maxMs} slow=${s.slow} transactions=${s.transactions} rollbacks=${s.rollbacks}`,
       );
     }, STATS_INTERVAL_MS);
     this.statsTimer.unref();

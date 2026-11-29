@@ -79,6 +79,8 @@ wrong.
 
 ### Not every employee has a login
 
+> **Amendment 1.3 (approved architecture, not implemented, 28 November 2026).** Dashboard accounts are no longer modelled through employees: creating a dashboard user never creates an employee record, and employee eligibility is not a condition for any dashboard permission ([access control](14a-dashboard-access-control.md#24-out-of-scope)). This section and the employee-login parts of Amendment 1.2 remain the description of the current build and belong to the separate Employee scope.
+
 `Employee.userId` is nullable. This is deliberate and it is the field people get
 wrong first.
 

@@ -36,7 +36,7 @@ import { CurrentUser, Scope } from '../../common/decorators/current-user.decorat
 import { DomainError } from '../../common/errors/domain.error';
 import { IdempotencyService } from '../../common/idempotency/idempotency.service';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
-import { grantsFor } from '../../common/permissions';
+import { holds } from '../../common/permissions';
 import type { AuthedRequest, AuthedUser, RequestScope } from '../../common/types/request';
 import { actorOf } from '../admin/audit-writer';
 import { AdminReferenceService } from '../admin/reference.service';
@@ -156,7 +156,7 @@ export class InventoryController {
   ): Promise<RecordedTransaction> {
     // Recording that stock was used or wasted is one thing. Declaring that the
     // ledger itself was wrong is another, and it has its own key.
-    if (dto.type === 'ADJUSTMENT' && !('inventory.adjustment.create' in grantsFor(user.roleKey))) {
+    if (dto.type === 'ADJUSTMENT' && !holds(user, 'inventory.adjustment.create')) {
       throw DomainError.forbidden('You cannot record an adjustment');
     }
     // A phone on a bad connection retries. Without this, the retry issues the

@@ -187,9 +187,10 @@ services:
     image: redis:7-alpine
     container_name: bobs-momo-redis
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "no", "--save", ""]
+    command:
+      ["redis-server", "--appendonly", "no", "--save", "", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction"]
     ports:
-      - "63790:6379"
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -200,9 +201,12 @@ volumes:
   pgdata:
 ```
 
-Ports 54322 and 63790 are deliberately not the defaults. Most engineers already
-have something on 5432 and 6379, and a silent connection to the wrong database
-is worse than a refused connection.
+Postgres uses 54322, deliberately not the default: most engineers already have
+something on 5432, and a silent connection to the wrong database is worse than a
+refused connection. Redis uses the standard 6379, bound to 127.0.0.1 only; every
+key carries the `REDIS_KEY_PREFIX` namespace (`bobs-momo:local`), and the API
+refuses a production prefix outside production, so a shared Redis cannot mix
+environments. See `book/docs/performance/REDIS_DEPLOYMENT_GUIDE.md`.
 
 ```bash
 docker compose up -d
@@ -223,7 +227,9 @@ full variable reference is in
 ```bash
 DATABASE_URL="postgresql://bobsmomo:localdev@localhost:54322/bobsmomo?schema=public"
 DIRECT_URL="postgresql://bobsmomo:localdev@localhost:54322/bobsmomo?schema=public"
-REDIS_URL="redis://localhost:63790"
+REDIS_URL="redis://127.0.0.1:6379"
+REDIS_REQUIRED=true
+REDIS_KEY_PREFIX="bobs-momo:local"
 JWT_ACCESS_SECRET="paste 64 hex characters here"
 JWT_REFRESH_SECRET="paste different 64 hex characters here"
 WHATSAPP_ENABLED=false
@@ -329,7 +335,7 @@ TanStack refetch. If this works, your environment is correct.
 | Every request returns 401 with `JWT malformed` right after editing `.env` | `JWT_ACCESS_SECRET` changed, existing tokens signed with the old one | Clear site data in the browser and log in again. Tokens do not survive a secret rotation |
 | `Drift detected: your database schema is not in sync` | A migration was edited after being applied, or the DB was changed by hand | `bunx prisma migrate reset` locally. Never run reset against staging or production |
 | `Unique constraint failed on the fields: (code)` during seed | Seed run twice against a non-empty database | `bunx prisma migrate reset` which drops, migrates and reseeds in one step |
-| `ECONNREFUSED 127.0.0.1:63790` on boot | Redis container down or wrong port in `REDIS_URL` | `docker compose up -d redis`. The API boots without Redis but logs a warning on every cache call |
+| `Redis is required but 127.0.0.1:6379 is unreachable` on boot | Redis container down or wrong port in `REDIS_URL` | `docker compose up -d redis`. With `REDIS_REQUIRED=false` the API boots without Redis and retries in the background |
 | `Nest can't resolve dependencies of the InventoryService (?)` | A provider is missing from the module's `providers` array, or a circular import | Add the provider. For a genuine cycle use `forwardRef()` and leave a comment saying why |
 | Login succeeds then every request 403s | Seeded user has no `UserOutlet` row and is not OWNER | Reseed, or insert the `UserOutlet` row. `OutletGuard` denies a user with empty scope |
 | Dashboard numbers do not change after a write | Cache key not invalidated on that write path | Check the `RedisService.del` call in the service. As a workaround, `FLUSHDB` on the local Redis |

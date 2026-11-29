@@ -35,6 +35,7 @@ model Outlet {
   stockTxns       StockTransaction[]
   tasks           Task[]
   userOutlets     UserOutlet[]
+  moduleUsers     UserModuleOutlet[]
 }
 
 model Department {
@@ -54,7 +55,19 @@ model User {
   username      String         @unique
   passwordHash  String
   status        UserStatus     @default(ACTIVE)
-  roleKey       RoleKey
+  // Legacy nine-role key. Authorizes only accounts not yet moved to the access
+  // model of Amendment 1.3 (accessManaged = false), and still routes role-based
+  // notifications. Null for accounts created through User Management.
+  roleKey       RoleKey?
+  // OWNER (one account, enforced by a partial unique index in the migration)
+  // or ADMIN. Null for everyone else.
+  systemRole    SystemRole?
+  // True once positions, overrides and module outlet access govern the account.
+  accessManaged Boolean        @default(false)
+  // Bumped on every change that affects what the account may do. Access tokens
+  // carry it, so a change takes effect on the next request.
+  accessVersion Int            @default(0)
+  createdById   String?        @db.Uuid
   mustReset     Boolean        @default(true)
   failedLogins  Int            @default(0)
   lockedUntil   DateTime?
@@ -66,8 +79,85 @@ model User {
   notifications Notification[]
   refreshTokens RefreshToken[]
   outlets       UserOutlet[]
+  positions     UserPosition[]
+  overrides     UserPermissionOverride[]
+  moduleAccess  UserModuleAccess[]
+  moduleOutlets UserModuleOutlet[]
 
   @@index([roleKey, status])
+}
+
+/// A business position (Amendment 1.3): a job title carrying baseline permissions.
+model Position {
+  id           String               @id @default(uuid()) @db.Uuid
+  name         String
+  /// lower(trim(name)); unique, so names differ by more than letter case.
+  nameKey      String               @unique
+  description  String?
+  status       PositionStatus       @default(ACTIVE)
+  /// Set at the first assignment. A position that was ever held is archived, never deleted.
+  everAssigned Boolean              @default(false)
+  version      Int                  @default(0)
+  createdById  String?              @db.Uuid
+  createdAt    DateTime             @default(now())
+  updatedAt    DateTime             @updatedAt
+  permissions  PositionPermission[]
+  holders      UserPosition[]
+}
+
+model UserPosition {
+  userId       String   @db.Uuid
+  positionId   String   @db.Uuid
+  assignedAt   DateTime @default(now())
+  assignedById String?  @db.Uuid
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  position     Position @relation(fields: [positionId], references: [id], onDelete: Restrict)
+
+  @@id([userId, positionId])
+  @@index([positionId])
+}
+
+/// Grant-only baseline. A position cannot deny.
+model PositionPermission {
+  positionId    String   @db.Uuid
+  permissionKey String
+  position      Position @relation(fields: [positionId], references: [id], onDelete: Cascade)
+
+  @@id([positionId, permissionKey])
+}
+
+/// No row means Inherit.
+model UserPermissionOverride {
+  userId        String         @db.Uuid
+  permissionKey String
+  effect        OverrideEffect
+  setAt         DateTime       @default(now())
+  setById       String?        @db.Uuid
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, permissionKey])
+}
+
+/// Outlet access for one user and one module. allOutlets includes outlets
+/// created later; otherwise UserModuleOutlet lists the outlets.
+model UserModuleAccess {
+  userId     String       @db.Uuid
+  module     AccessModule
+  allOutlets Boolean      @default(false)
+  user       User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, module])
+}
+
+model UserModuleOutlet {
+  userId   String       @db.Uuid
+  module   AccessModule
+  outletId String       @db.Uuid
+  user     User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  outlet   Outlet       @relation(fields: [outletId], references: [id], onDelete: Restrict)
+
+  @@id([userId, module, outletId])
+  @@index([outletId])
 }
 
 model UserOutlet {
@@ -747,6 +837,32 @@ enum RoleKey {
   HR_ACCOUNTS
   KITCHEN_STAFF
   COUNTER_CASHIER
+}
+
+enum SystemRole {
+  OWNER
+  ADMIN
+}
+
+enum PositionStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+enum OverrideEffect {
+  GRANT
+  DENY
+}
+
+enum AccessModule {
+  SALES
+  INVENTORY
+  PURCHASE
+  REPORTS
+  TASKS
+  CRM
+  MESSAGING
+  WORKFORCE
 }
 
 enum UserStatus {

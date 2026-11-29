@@ -1,31 +1,5 @@
-import { apiGet, apiPatch, apiPost } from '@/lib/api';
+import { apiGet, apiPost } from '@/lib/api';
 import { qs } from '@/features/analytics/api';
-
-export interface AdminUser {
-  id: string;
-  username: string;
-  roleKey: string;
-  status?: string;
-  isActive?: boolean;
-  mustReset?: boolean;
-  employeeId?: string | null;
-  fullName?: string | null;
-  outletIds?: string[];
-  lastLoginAt?: string | null;
-  createdAt?: string;
-}
-
-export interface AdminUserList {
-  data: AdminUser[];
-  meta: { page: number; pageSize: number; total: number };
-}
-
-export interface CreateUserBody {
-  username: string;
-  roleKey: string;
-  employeeId?: string | null;
-  outletIds: string[];
-}
 
 /** The plaintext comes back once, on create and on reset, and is never stored. */
 export interface ProvisionedCredential {
@@ -94,7 +68,6 @@ const adm = ['admin'] as const;
 
 export const adminKeys = {
   all: () => adm,
-  users: (f: Record<string, string | number | undefined>) => [...adm, 'users', f] as const,
   outlets: () => [...adm, 'outlets'] as const,
   departments: () => [...adm, 'departments'] as const,
   categories: () => [...adm, 'categories'] as const,
@@ -102,18 +75,6 @@ export const adminKeys = {
   employees: () => [...adm, 'employees'] as const,
   auditLog: (f: Record<string, string | number | undefined>) => [...adm, 'audit-log', f] as const,
 };
-
-export const listUsers = (f: { q?: string; page?: number; pageSize?: number }) =>
-  apiGet<AdminUserList>(`/admin/users${qs({ ...f })}`);
-
-export const createUser = (body: CreateUserBody) =>
-  apiPost<ProvisionedCredential>('/admin/users', body);
-
-export const updateUser = (id: string, body: Partial<Omit<CreateUserBody, 'username'>> & { status?: string }) =>
-  apiPatch<AdminUser>(`/admin/users/${id}`, body);
-
-export const resetUserPassword = (userId: string, reason: string) =>
-  apiPost<ProvisionedCredential>('/auth/admin/reset-password', { userId, reason });
 
 export const listOutlets = () => apiGet<{ data: Outlet[] }>('/outlets');
 

@@ -55,7 +55,7 @@ import {
 import { CurrentUser, Scope } from '../../common/decorators/current-user.decorator';
 import { Permissions } from '../../common/decorators/permissions.decorator';
 import { IdempotencyService } from '../../common/idempotency/idempotency.service';
-import { grantsFor } from '../../common/permissions';
+import { holds } from '../../common/permissions';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import type { AuthedRequest, AuthedUser, RequestScope } from '../../common/types/request';
 import { AttendanceService } from './attendance.service';
@@ -400,5 +400,5 @@ export class WorkforceController {
 }
 
 function canDecideLeave(user: AuthedUser): boolean {
-  return 'workforce.leave.decide' in grantsFor(user.roleKey);
+  return holds(user, 'workforce.leave.decide');
 }

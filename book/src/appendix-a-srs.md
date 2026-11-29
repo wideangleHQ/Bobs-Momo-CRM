@@ -151,6 +151,8 @@ Thermal printers, barcode scanners, Kitchen Display Systems (KDS), customer disp
 
 ## 5. User Roles & Permissions
 
+> **Amendment 1.3 (approved architecture, not implemented, 28 November 2026).** The role table below is the original SRS baseline. It is replaced by two system roles, dynamic business positions, per-user overrides and module-specific outlet access: [Dashboard access control](14a-dashboard-access-control.md). The roles listed here become candidate seed positions.
+
 RBAC restricts users to relevant outlet and module data. Exact permission matrices per module will be finalized during design; the following defines the baseline role set and general access intent.
 
 | Role | General Access Scope |

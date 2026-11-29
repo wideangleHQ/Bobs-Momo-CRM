@@ -26,7 +26,7 @@ Needs Bun 1.3+, Node 22 and Docker Compose.
 
 ```bash
 bun install
-docker compose up -d                  # Postgres on 54322, Redis on 63790
+docker compose up -d                  # Postgres on 54322, Redis on 127.0.0.1:6379
 cp .env.example apps/api/.env         # then paste two `openssl rand -hex 32` secrets
 cp apps/web/.env.example apps/web/.env.local
 bun run shared:build

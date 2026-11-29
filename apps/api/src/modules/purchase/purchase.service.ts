@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import {
@@ -16,6 +17,7 @@ import { narrowOutlets } from '../../common/types/request';
 import type { AuthedUser, RequestScope } from '../../common/types/request';
 import { InventoryService } from '../inventory/inventory.service';
 import { assertTransition } from './purchase-request.service';
+import { sizedTxOptions } from '../../common/prisma/transaction-options';
 
 const { Decimal } = Prisma;
 
@@ -28,7 +30,16 @@ const PURCHASE_INCLUDE = {
   outlet: { select: { code: true } },
   vendor: { select: { id: true, name: true } },
   items: {
-    include: { item: { select: { id: true, name: true, unit: { select: { code: true } } } } },
+    include: {
+      item: {
+        select: {
+          id: true,
+          name: true,
+          isActive: true,
+          unit: { select: { code: true } },
+        },
+      },
+    },
   },
 } satisfies Prisma.PurchaseInclude;
 
@@ -109,7 +120,31 @@ export class PurchaseService {
   async create(dto: CreatePurchaseDto, user: AuthedUser, scope: RequestScope) {
     if (!scope.outletIds.includes(dto.outletId)) throw DomainError.notFound();
 
-    const vendor = await this.prisma.vendor.findUnique({ where: { id: dto.vendorId } });
+    // Independent reads, all at once; the checks below still run in the order
+    // they always did, so the first error a caller sees is unchanged.
+    const itemIds = dto.lines.map((l) => l.itemId);
+    const [vendor, request, outlet, itemRows, latestPrices] = await Promise.all([
+      this.prisma.vendor.findUnique({ where: { id: dto.vendorId } }),
+      dto.requestId
+        ? this.prisma.purchaseRequest.findUnique({
+            where: { id: dto.requestId },
+          })
+        : null,
+      this.prisma.outlet.findUniqueOrThrow({
+        where: { id: dto.outletId },
+        select: { code: true },
+      }),
+      this.prisma.inventoryItem.findMany({
+        where: { id: { in: itemIds } },
+        select: {
+          id: true,
+          name: true,
+          isActive: true,
+          unit: { select: { code: true } },
+        },
+      }),
+      this.latestPrices(itemIds),
+    ]);
     if (!vendor) {
       throw new DomainError(
         HttpStatus.NOT_FOUND,
@@ -126,9 +161,6 @@ export class PurchaseService {
     }
 
     if (dto.requestId) {
-      const request = await this.prisma.purchaseRequest.findUnique({
-        where: { id: dto.requestId },
-      });
       if (!request || request.outletId !== dto.outletId) {
         throw new DomainError(
           HttpStatus.NOT_FOUND,
@@ -157,13 +189,45 @@ export class PurchaseService {
     const taxAmount = computedLineTax !== null ? computedLineTax : new Decimal(dto.taxAmount.toFixed(2));
     const totalAmount = subtotal.plus(taxAmount);
 
-    const priceWarnings = await this.buildPriceWarnings(lines);
+    const priceWarnings = buildPriceWarnings(lines, latestPrices);
+    const itemsById = new Map(itemRows.map((i) => [i.id, i]));
+    const purchaseId = randomUUID();
+    const lineIds = lines.map(() => randomUUID());
 
+    // A fixed number of statements whatever the bill length: the stock moves
+    // as one batch (lock, ledger, balances) instead of five statements a line.
     const created = await this.prisma.$transaction(async (tx) => {
       const purchaseNo = await this.documents.format(tx, 'PO', new Date().getUTCFullYear());
 
+      // Through the inventory service, never around it, so the lock, the
+      // balanceAfter computation and the reorder check stay in one place. It
+      // runs before the purchase rows so an unknown or retired item is refused
+      // by name, not by a foreign key failure on the line insert.
+      const note = dto.note
+        ? `${purchaseNo} from ${vendor.name} · ${dto.note}`
+        : `${purchaseNo} from ${vendor.name}`;
+      const moved = await this.inventory.applyTransactions(
+        tx,
+        lines.map((line) => ({
+          itemId: line.itemId,
+          outletId: dto.outletId,
+          type: 'RECEIVED' as const,
+          quantity: line.quantity,
+          businessDate: dto.purchaseDate,
+          sourceType: 'PURCHASE',
+          sourceId: purchaseId,
+          note,
+        })),
+        user.sub,
+        itemsById,
+      );
+      const balances: Record<string, string> = Object.fromEntries(
+        moved.map((m) => [m.itemId, m.balanceAfter]),
+      );
+
       const purchase = await tx.purchase.create({
         data: {
+          id: purchaseId,
           purchaseNo,
           outletId: dto.outletId,
           vendorId: dto.vendorId,
@@ -178,16 +242,17 @@ export class PurchaseService {
           taxAmount,
           totalAmount,
           recordedById: user.sub,
-          items: {
-            create: lines.map((l) => ({
-              itemId: l.itemId,
-              quantity: l.quantity,
-              unitPrice: l.unitPrice,
-              lineTotal: l.lineTotal,
-            })),
-          },
         },
-        include: PURCHASE_INCLUDE,
+      });
+      await tx.purchaseItem.createMany({
+        data: lines.map((l, i) => ({
+          id: lineIds[i],
+          purchaseId,
+          itemId: l.itemId,
+          quantity: l.quantity,
+          unitPrice: l.unitPrice,
+          lineTotal: l.lineTotal,
+        })),
       });
 
       await tx.itemPriceHistory.createMany({
@@ -201,27 +266,6 @@ export class PurchaseService {
           purchaseId: purchase.id,
         })),
       });
-
-      // Through the inventory service, never around it, so the lock, the
-      // balanceAfter computation and the reorder check stay in one place.
-      const balances: Record<string, string> = {};
-      for (const line of lines) {
-        const txn = await this.inventory.applyTransaction(
-          tx,
-          {
-            itemId: line.itemId,
-            outletId: dto.outletId,
-            type: 'RECEIVED',
-            quantity: line.quantity,
-            businessDate: dto.purchaseDate,
-            sourceType: 'PURCHASE',
-            sourceId: purchase.id,
-            note: dto.note ? `${purchaseNo} from ${vendor.name} · ${dto.note}` : `${purchaseNo} from ${vendor.name}`,
-          },
-          user.sub,
-        );
-        balances[line.itemId] = txn.balanceAfter;
-      }
 
       if (dto.requestId) {
         // Conditional, for the same reason as the void: assertTransition above
@@ -255,10 +299,31 @@ export class PurchaseService {
       });
 
       return { purchase, balances };
-    });
+      // 11 statements at most now, whatever the line count. Kept for its 10 s
+      // wait for a pooled connection, which the 2 s default lacks under load.
+    }, sizedTxOptions(12));
 
+    // Built from what was just written rather than re-read inside the
+    // transaction. The purchase-batch e2e test holds it equal to GET.
+    const view = toPurchaseView(
+      {
+        ...created.purchase,
+        outlet,
+        vendor: { id: vendor.id, name: vendor.name },
+        items: lines.map((l, i) => ({
+          id: lineIds[i]!,
+          purchaseId,
+          itemId: l.itemId,
+          quantity: l.quantity,
+          unitPrice: l.unitPrice,
+          lineTotal: l.lineTotal,
+          item: itemsById.get(l.itemId)!,
+        })),
+      },
+      created.balances,
+    );
     return {
-      ...toPurchaseView(created.purchase, created.balances),
+      ...view,
       priceWarnings,
       requestFulfilled: Boolean(dto.requestId),
     };
@@ -277,7 +342,9 @@ export class PurchaseService {
       );
     }
 
-    const voided = await this.prisma.$transaction(async (tx) => {
+    // One compensating ledger entry per line, moved as one batch.
+    const voidedAt = new Date();
+    await this.prisma.$transaction(async (tx) => {
       // Claim the void before doing any of the work. The check above is outside
       // the transaction, so two concurrent voids both passed it and both
       // applied compensating rows: stock came off twice, and because the ledger
@@ -285,7 +352,7 @@ export class PurchaseService {
       // balance was simply wrong by the size of the bill.
       const claimed = await tx.purchase.updateMany({
         where: { id, status: 'RECORDED' },
-        data: { status: 'VOIDED', voidedAt: new Date(), voidReason: dto.reason },
+        data: { status: 'VOIDED', voidedAt, voidReason: dto.reason },
       });
       if (claimed.count === 0) {
         throw DomainError.conflict(
@@ -294,40 +361,48 @@ export class PurchaseService {
         );
       }
 
-      for (const line of purchase.items) {
-        // ADJUSTMENT rather than a negative RECEIVED, because ADJUSTMENT is the
-        // one type allowed to drive the balance below zero. If the kitchen
-        // already issued the stock, the balance going negative is the correct
-        // outcome: it says the ledger believes the outlet used stock it never
-        // received, which is exactly the discrepancy a manager needs to see.
-        await this.inventory.applyTransaction(
-          tx,
-          {
-            itemId: line.itemId,
-            outletId: purchase.outletId,
-            type: 'ADJUSTMENT',
-            signedQty: line.quantity.negated(),
-            // toBusinessDate, not toISOString: between 04:00 and 05:30 IST the
-            // UTC date is still yesterday while the trading day has rolled
-            // over, so the reversal landed on the wrong day and both days'
-            // consumption reports were off by this purchase.
-            businessDate: toBusinessDate(),
-            reason: `Void of ${purchase.purchaseNo}: ${dto.reason}`,
-            sourceType: 'PURCHASE_VOID',
-            sourceId: purchase.id,
-          },
-          user.sub,
-        );
-      }
+      // ADJUSTMENT rather than a negative RECEIVED, because ADJUSTMENT is the
+      // one type allowed to drive the balance below zero. If the kitchen
+      // already issued the stock, the balance going negative is the correct
+      // outcome: it says the ledger believes the outlet used stock it never
+      // received, which is exactly the discrepancy a manager needs to see.
+      // toBusinessDate, not toISOString: between 04:00 and 05:30 IST the UTC
+      // date is still yesterday while the trading day has rolled over, so the
+      // reversal landed on the wrong day and both days' consumption reports
+      // were off by this purchase.
+      const businessDate = toBusinessDate();
+      await this.inventory.applyTransactions(
+        tx,
+        purchase.items.map((line) => ({
+          itemId: line.itemId,
+          outletId: purchase.outletId,
+          type: 'ADJUSTMENT' as const,
+          signedQty: line.quantity.negated(),
+          businessDate,
+          reason: `Void of ${purchase.purchaseNo}: ${dto.reason}`,
+          sourceType: 'PURCHASE_VOID',
+          sourceId: purchase.id,
+        })),
+        user.sub,
+        new Map(purchase.items.map((line) => [line.itemId, line.item])),
+      );
 
       // ItemPriceHistory is deliberately untouched. A void usually means the
       // paperwork was wrong, not that the price observation was false, and
       // deleting observations whenever a bill is re-keyed would put holes in
       // exactly the series the owner bought this system for.
-      return tx.purchase.findUniqueOrThrow({ where: { id }, include: PURCHASE_INCLUDE });
-    });
+      // 7 statements at most now, whatever the line count; kept for the wait.
+    }, sizedTxOptions(8));
 
-    return toPurchaseView(voided);
+    // The claim succeeded, so the row is the one read above with the three
+    // fields the claim wrote; nothing else on a purchase changes after it is
+    // recorded. Saves re-reading it inside the transaction.
+    return toPurchaseView({
+      ...purchase,
+      status: 'VOIDED',
+      voidedAt,
+      voidReason: dto.reason,
+    });
   }
 
   async priceHistory(query: PriceHistoryQuery) {
@@ -375,40 +450,17 @@ export class PurchaseService {
     );
   }
 
-  private async buildPriceWarnings(
-    lines: { itemId: string; unitPrice: Prisma.Decimal }[],
-  ): Promise<PriceWarning[]> {
+  private latestPrices(itemIds: string[]) {
     // One query for the whole bill. This used to run a findFirst per line, so a
     // twelve line vegetable bill cost twelve sequential round trips before the
     // transaction even opened, on the slowest screen the purchase manager uses.
     // distinct plus orderBy gives the same latest-per-item the loop hand-rolled.
-    const latest = await this.prisma.itemPriceHistory.findMany({
-      where: { itemId: { in: lines.map((l) => l.itemId) } },
+    return this.prisma.itemPriceHistory.findMany({
+      where: { itemId: { in: itemIds } },
       distinct: ['itemId'],
       orderBy: [{ observedOn: 'desc' }, { createdAt: 'desc' }],
       include: { item: { select: { name: true } } },
     });
-    const byItem = new Map(latest.map((row) => [row.itemId, row]));
-
-    const warnings: PriceWarning[] = [];
-    for (const line of lines) {
-      const last = byItem.get(line.itemId);
-      // No prior observation means no comparison. Reporting "0 percent change"
-      // for an item first bought today is a lie a manager would act on.
-      if (!last || last.unitPrice.isZero()) continue;
-
-      const changePct = line.unitPrice.minus(last.unitPrice).div(last.unitPrice).mul(100);
-      if (changePct.abs().gte(PRICE_WARNING_PCT)) {
-        warnings.push({
-          itemId: line.itemId,
-          name: last.item.name,
-          unitPrice: line.unitPrice.toFixed(2),
-          lastUnitPrice: last.unitPrice.toFixed(2),
-          changePct: changePct.toFixed(1),
-        });
-      }
-    }
-    return warnings;
   }
 
   private notFound(): DomainError {
@@ -418,6 +470,33 @@ export class PurchaseService {
       'That purchase does not exist',
     );
   }
+}
+
+function buildPriceWarnings(
+  lines: { itemId: string; unitPrice: Prisma.Decimal }[],
+  latest: { itemId: string; unitPrice: Prisma.Decimal; item: { name: string } }[],
+): PriceWarning[] {
+  const byItem = new Map(latest.map((row) => [row.itemId, row]));
+
+  const warnings: PriceWarning[] = [];
+  for (const line of lines) {
+    const last = byItem.get(line.itemId);
+    // No prior observation means no comparison. Reporting "0 percent change"
+    // for an item first bought today is a lie a manager would act on.
+    if (!last || last.unitPrice.isZero()) continue;
+
+    const changePct = line.unitPrice.minus(last.unitPrice).div(last.unitPrice).mul(100);
+    if (changePct.abs().gte(PRICE_WARNING_PCT)) {
+      warnings.push({
+        itemId: line.itemId,
+        name: last.item.name,
+        unitPrice: line.unitPrice.toFixed(2),
+        lastUnitPrice: last.unitPrice.toFixed(2),
+        changePct: changePct.toFixed(1),
+      });
+    }
+  }
+  return warnings;
 }
 
 type PurchaseRow = Prisma.PurchaseGetPayload<{ include: typeof PURCHASE_INCLUDE }>;

@@ -214,6 +214,8 @@ the only thing that keeps the last week from disappearing.
 
 ## Group 4, employee identity (Amendment 1.2, draft)
 
+> **Amendment 1.3 (approved architecture, not implemented, 28 November 2026).** D and E are superseded for dashboard accounts: Owner and Admin manage every dashboard account and reset passwords (E), and the shared counter login becomes an ordinary dashboard account (D, see P-16 below). A, B, C, F and G stay open for the separate Employee scope.
+
 > **Amendment 1.2 (draft, pending approval)**. Unlike Groups 1 to 3, these have **no default**. Development of the
 > affected parts waits for an answer. The documentation can proceed without them.
 
@@ -226,3 +228,28 @@ the only thing that keeps the last week from disappearing.
 | E | Owner management scope | HR can create employees; four roles can reset passwords; username is editable; three different employee-status eligibility rules | Confirm rights, editable fields and one status rule |
 | F | Role of an employee account | Every role includes self-service; no self-service-only role | Define, possibly a new role |
 | G | Login entry points | One `/login` page | Separate addresses or routing by account type |
+
+## Group 5, dashboard access control (Amendment 1.3)
+
+> **Amendment 1.3 (approved architecture, not implemented, 28 November 2026).** No default is assumed by the build for these. Recommendations and context are in
+[section 23](14a-dashboard-access-control.md#23-assumptions-and-pending-decisions).
+
+| ID | Question |
+|---|---|
+| P-01 | How many ADMIN accounts may exist |
+| P-02 | Should accounts have a display name |
+| P-03 | Can a position be archived while users hold it |
+| P-04 | Warn or block when an action lacks the permission it requires |
+| P-05 | Which High permissions, if any, stay Owner/Admin only |
+| P-06 | Who can read a disabled outlet's history |
+| P-07 | Is "All outlets" dynamic (includes new outlets) |
+| P-08 | Must a new user have at least one position or Grant |
+| P-09 | Owner recovery procedure: who runs it, second approver |
+| P-10 | Minimum rule for temporary passwords |
+| P-11 | Password reset: typed temporary password or generated |
+| P-12 | Retention of access-control audit rows |
+| P-13 | Sending effective keys to the browser for navigation |
+| P-14 | Transition of today's nine roles and role-named accounts |
+| P-15 | What replaces self-service permissions for dashboard accounts (with the Employee scope) |
+| P-16 | What the shared counter login becomes |
+| P-17 | How notifications are routed to accounts created with positions (today they follow the old role key) |

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import {
@@ -11,6 +12,7 @@ import { DomainError } from '../../common/errors/domain.error';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import type { AuthedUser, RequestScope } from '../../common/types/request';
 import { narrowOutlets as narrow } from '../../common/types/request';
+import { sizedTxOptions } from '../../common/prisma/transaction-options';
 
 // Times come in as HH:MM in IST and are stored as absolute instants. A shift
 // ending at or before it starts is treated as crossing midnight, so 22:00 to
@@ -54,19 +56,23 @@ export class ShiftsService {
   }
 
   async create(dto: CreateShiftDto, user: AuthedUser, scope: RequestScope) {
-    const shift = await this.createOne(this.prisma, dto, user, scope);
-    return toView(shift);
+    // A roster of one, so a single shift and a bulk roster for the same person
+    // queue behind the same lock instead of both passing the overlap check.
+    const [shift] = await this.prisma.$transaction(
+      (tx) => this.createShifts(tx, [dto], user, scope),
+      sizedTxOptions(5),
+    );
+    return toView(shift!);
   }
 
   /** Bulk is all-or-nothing: a roster half applied is worse than none applied. */
   async bulk(dto: BulkShiftDto, user: AuthedUser, scope: RequestScope) {
-    const created = await this.prisma.$transaction(async (tx) => {
-      const rows = [];
-      for (const shift of dto.shifts) {
-        rows.push(await this.createOne(tx, shift, user, scope));
-      }
-      return rows;
-    });
+    // Five statements whatever the roster size; kept for its 10 s wait for a
+    // pooled connection.
+    const created = await this.prisma.$transaction(
+      (tx) => this.createShifts(tx, dto.shifts, user, scope),
+      sizedTxOptions(5),
+    );
     return { created: created.length, shifts: created.map(toView) };
   }
 
@@ -84,47 +90,81 @@ export class ShiftsService {
     return { id, status: 'CANCELLED' as const };
   }
 
-  private async createOne(
-    client: Prisma.TransactionClient | PrismaService,
-    dto: CreateShiftDto,
+  /**
+   * Validates and inserts a roster in a fixed number of statements: lock the
+   * employees, read their scheduled shifts, insert. The checks run per shift in
+   * roster order exactly as the one-at-a-time version did, so the first bad
+   * shift still decides the error, and a shift is checked against existing
+   * shifts and every earlier shift in the same roster.
+   */
+  private async createShifts(
+    tx: Prisma.TransactionClient,
+    dtos: CreateShiftDto[],
     user: AuthedUser,
     scope: RequestScope,
   ) {
-    if (!scope.outletIds.includes(dto.outletId)) throw DomainError.notFound();
+    // FOR NO KEY UPDATE, in id order: two rosters naming the same person queue
+    // here, so the second sees the first's shifts in its overlap read. It does
+    // not block attendance punches or anything else that only references the
+    // employee row; it only waits for other writers of the same rows.
+    const employeeIds = [...new Set(dtos.map((d) => d.employeeId))].sort();
+    const employees = new Map(
+      (
+        await tx.$queryRaw<EmployeeRow[]>`
+          SELECT "id", "outletId", "fullName", "employeeCode" FROM "Employee"
+          WHERE "id" = ANY(${employeeIds}::uuid[])
+          ORDER BY "id"
+          FOR NO KEY UPDATE`
+      ).map((e) => [e.id, e]),
+    );
 
-    const employee = await client.employee.findUnique({ where: { id: dto.employeeId } });
-    if (!employee || !scope.outletIds.includes(employee.outletId)) {
-      throw new DomainError(
-        HttpStatus.NOT_FOUND,
-        ERROR_CODES.EMPLOYEE_NOT_FOUND,
-        'That employee does not exist',
-      );
-    }
-
-    const startsAt = istInstant(dto.shiftDate, dto.startsAt);
-    let endsAt = istInstant(dto.shiftDate, dto.endsAt);
-    if (endsAt <= startsAt) endsAt = new Date(endsAt.getTime() + 24 * 60 * 60 * 1000);
-
-    // Half-open interval: a 14:00 to 22:00 shift does not clash with 22:00 to
-    // 06:00, which is exactly how a real handover works.
-    const clash = await client.shift.findFirst({
-      where: {
-        employeeId: dto.employeeId,
-        status: 'SCHEDULED',
-        startsAt: { lt: endsAt },
-        endsAt: { gt: startsAt },
-      },
+    const planned = dtos.map((dto) => {
+      const startsAt = istInstant(dto.shiftDate, dto.startsAt);
+      let endsAt = istInstant(dto.shiftDate, dto.endsAt);
+      if (endsAt <= startsAt) endsAt = new Date(endsAt.getTime() + 24 * 60 * 60 * 1000);
+      return { dto, startsAt, endsAt, id: randomUUID() };
     });
-    if (clash) {
-      throw DomainError.conflict(
-        ERROR_CODES.SHIFT_OVERLAP,
-        `${employee.fullName} already has a shift that overlaps this one`,
-        { existingShiftId: clash.id },
+    const existing = await tx.shift.findMany({
+      where: {
+        employeeId: { in: employeeIds },
+        status: 'SCHEDULED',
+        startsAt: { lt: new Date(Math.max(...planned.map((p) => p.endsAt.getTime()))) },
+        endsAt: { gt: new Date(Math.min(...planned.map((p) => p.startsAt.getTime()))) },
+      },
+      select: { id: true, employeeId: true, startsAt: true, endsAt: true },
+    });
+
+    const accepted: { id: string; employeeId: string; startsAt: Date; endsAt: Date }[] = [];
+    for (const { dto, startsAt, endsAt, id } of planned) {
+      if (!scope.outletIds.includes(dto.outletId)) throw DomainError.notFound();
+
+      const employee = employees.get(dto.employeeId);
+      if (!employee || !scope.outletIds.includes(employee.outletId)) {
+        throw new DomainError(
+          HttpStatus.NOT_FOUND,
+          ERROR_CODES.EMPLOYEE_NOT_FOUND,
+          'That employee does not exist',
+        );
+      }
+
+      // Half-open interval: a 14:00 to 22:00 shift does not clash with 22:00 to
+      // 06:00, which is exactly how a real handover works.
+      const clash = [...existing, ...accepted].find(
+        (s) => s.employeeId === dto.employeeId && s.startsAt < endsAt && s.endsAt > startsAt,
       );
+      if (clash) {
+        throw DomainError.conflict(
+          ERROR_CODES.SHIFT_OVERLAP,
+          `${employee.fullName} already has a shift that overlaps this one`,
+          { existingShiftId: clash.id },
+        );
+      }
+      accepted.push({ id, employeeId: dto.employeeId, startsAt, endsAt });
     }
 
-    return client.shift.create({
-      data: {
+    const rows = await tx.shift.createManyAndReturn({
+      data: planned.map(({ dto, startsAt, endsAt, id }) => ({
+        id,
         employeeId: dto.employeeId,
         outletId: dto.outletId,
         shiftDate: new Date(`${dto.shiftDate}T00:00:00.000Z`),
@@ -132,8 +172,16 @@ export class ShiftsService {
         endsAt,
         note: dto.note ?? null,
         createdById: user.sub,
-      },
-      include: { employee: { select: { id: true, fullName: true, employeeCode: true } } },
+      })),
+    });
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    // Roster order, with the employee fields the response has always carried.
+    return planned.map(({ id, dto }) => {
+      const e = employees.get(dto.employeeId)!;
+      return {
+        ...byId.get(id)!,
+        employee: { id: e.id, fullName: e.fullName, employeeCode: e.employeeCode },
+      };
     });
   }
 }
@@ -142,6 +190,13 @@ function istInstant(date: string, hhmm: string): Date {
   const [h, m] = hhmm.split(':').map(Number);
   const utcMs = Date.parse(`${date}T00:00:00.000Z`);
   return new Date(utcMs + ((h ?? 0) * 60 + (m ?? 0) - IST_OFFSET_MINS) * 60_000);
+}
+
+interface EmployeeRow {
+  id: string;
+  outletId: string;
+  fullName: string;
+  employeeCode: string;
 }
 
 type ShiftRow = Prisma.ShiftGetPayload<{

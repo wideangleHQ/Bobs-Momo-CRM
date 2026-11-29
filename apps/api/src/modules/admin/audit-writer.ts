@@ -6,7 +6,26 @@ export interface Actor {
   user: AuthedUser;
   ip: string | null;
   userAgent: string | null;
+  /** Resolved once per request; see preloadActorLabel. */
+  label?: string;
 }
+
+/**
+ * Admin writes are interactive transactions with a time limit, and against a
+ * remote database every statement inside one costs a round trip. Resolving the
+ * actor's label before the transaction opens keeps that read out of it.
+ */
+export async function preloadActorLabel(db: Prisma.TransactionClient, actor: Actor): Promise<void> {
+  actor.label ??= await actorLabel(db, actor.user);
+}
+
+/**
+ * Interactive transaction limits for admin writes. Same values as the auth and
+ * employee writes. maxWait covers waiting for a pooled connection (the pool is
+ * 3 to 5); timeout covers the transaction itself, which is a handful of
+ * statements at ~100 ms each against the Supabase pooler.
+ */
+export const ADMIN_TX_OPTIONS = { maxWait: 10_000, timeout: 15_000 } as const;
 
 export function actorOf(req: AuthedRequest): Actor {
   if (!req.user) throw new Error('admin route reached without JwtAuthGuard');
@@ -40,7 +59,7 @@ export async function writeAudit(
   await tx.auditLog.create({
     data: {
       actorId: actor.user.sub,
-      actorLabel: await actorLabel(tx, actor.user),
+      actorLabel: (actor.label ??= await actorLabel(tx, actor.user)),
       action: entry.action,
       entityType: entry.entityType,
       entityId: entry.entityId,
@@ -65,5 +84,5 @@ async function actorLabel(tx: Prisma.TransactionClient, user: AuthedUser): Promi
     where: { id: user.sub },
     select: { username: true, employee: { select: { fullName: true } } },
   });
-  return `${row?.employee?.fullName ?? row?.username ?? user.sub} (${user.roleKey})`;
+  return `${row?.employee?.fullName ?? row?.username ?? user.sub} (${user.systemRole ?? (user.roleKey || 'user')})`;
 }

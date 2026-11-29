@@ -922,3 +922,12 @@ const purchases = await prisma.purchase.findMany({
 Uses `@@index([vendorId, purchaseDate])`. The nested include is two extra
 queries under Prisma's relation loading, not a join, which is acceptable at
 `take: 25` and would not be at `take: 1000`.
+
+## Proposed access-control entities (Amendment 1.3)
+
+> **Amendment 1.3 (approved architecture, not implemented, 28 November 2026).** Not in the schema. The logical model (system role and access version on `User`;
+`Position`, `UserPosition`, `PositionPermission`, `UserPermissionOverride`,
+`UserModuleOutletAccess`, `UserModuleOutlet`; a request id on `AuditLog`) and its
+constraints, including a single-OWNER unique index, are in
+[section 17](14a-dashboard-access-control.md#17-database-logical-model-proposed-not-implemented). `RoleKey` and
+`UserOutlet` stay until that migration is done.

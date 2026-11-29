@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { useSession } from '@/lib/auth';
+import { accountLabel, useSession } from '@/lib/auth';
 import { Sheet } from '@/components/ui/sheet';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icons';
@@ -43,9 +43,11 @@ export function UserMenu() {
                 <p className="text-xs font-medium text-zinc-500 truncate">{user.username}</p>
               </div>
             </div>
-            <div className="inline-flex items-center rounded-md bg-red-50 border border-red-200 px-2 py-0.5 text-xs font-semibold text-red-700 uppercase tracking-wider">
-              {user.roleKey.replace(/_/g, ' ')}
-            </div>
+            {accountLabel(user) ? (
+              <div className="inline-flex items-center rounded-md bg-red-50 border border-red-200 px-2 py-0.5 text-xs font-semibold text-red-700 uppercase tracking-wider">
+                {accountLabel(user)}
+              </div>
+            ) : null}
           </div>
           <Button
             variant="secondary"

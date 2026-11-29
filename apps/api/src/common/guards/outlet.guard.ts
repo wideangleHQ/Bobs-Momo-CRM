@@ -40,8 +40,15 @@ export class OutletGuard implements CanActivate {
     const grant = req.grant;
     if (!grant || !req.user) return true;
 
-    const allowed =
-      grant.modifier === 'A' ? await this.outlets.activeOutletIds() : req.user.outletIds;
+    // Outlet access belongs to the module of the permission being used: Sales
+    // outlets say nothing about Inventory. A disabled outlet is never in scope,
+    // even when it is still listed for the user.
+    const active = await this.outlets.activeOutletIds();
+    // Self rows (own attendance, own tasks) keep the outlets the token was
+    // issued with, exactly as before; the service also filters by employee.
+    const allowed = grant.allOutlets
+      ? active
+      : (grant.modifier === 'S' ? req.user.outletIds : grant.outletIds).filter((id) => active.includes(id));
 
     const asked = readOutletId(req);
     if (asked !== undefined) {
@@ -50,11 +57,11 @@ export class OutletGuard implements CanActivate {
       if (!allowed.includes(asked)) {
         throw new DomainError(HttpStatus.NOT_FOUND, ERROR_CODES.COMMON_NOT_FOUND, 'Not found');
       }
-      req.scope = { outletIds: [asked], selfEmployeeId: null, allOutlets: grant.modifier === 'A' };
+      req.scope = { outletIds: [asked], selfEmployeeId: null, allOutlets: grant.allOutlets };
     } else {
       // No outletId supplied: narrow rather than reject, so a list endpoint
       // works for both a single-outlet manager and the owner without a param.
-      req.scope = { outletIds: allowed, selfEmployeeId: null, allOutlets: grant.modifier === 'A' };
+      req.scope = { outletIds: allowed, selfEmployeeId: null, allOutlets: grant.allOutlets };
     }
 
     if (grant.modifier === 'S' && !ACCOUNT_SELF_KEYS.has(grant.key)) {

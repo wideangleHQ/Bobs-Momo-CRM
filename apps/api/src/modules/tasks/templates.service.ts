@@ -13,6 +13,7 @@ import {
 import { DomainError } from '../../common/errors/domain.error';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import type { RequestScope } from '../../common/types/request';
+import { sizedTxOptions } from '../../common/prisma/transaction-options';
 
 const IST = 'Asia/Kolkata';
 const NEXT_FIRE_PREVIEW = 3;
@@ -91,56 +92,60 @@ export class TemplatesService {
    * ChecklistTemplateItem so a used item can be retired without vanishing.
    */
   async updateTemplate(id: string, dto: UpdateTemplateDto) {
-    const template = await this.prisma.checklistTemplate.findUnique({
-      where: { id },
-      include: TEMPLATE_INCLUDE,
-    });
-    if (!template) throw this.templateNotFound();
-
+    // At most six statements whatever the item count: lock, update, drop,
+    // one multi-row upsert, read back.
     const row = await this.prisma.$transaction(async (tx) => {
-      await tx.checklistTemplate.update({
-        where: { id },
-        data: {
-          ...(dto.name === undefined ? {} : { name: dto.name }),
-          ...(dto.description === undefined ? {} : { description: dto.description }),
-          ...(dto.isActive === undefined ? {} : { isActive: dto.isActive }),
-        },
-      });
+      // Lock first. Two editors saving at once used to interleave their
+      // upserts and deletes (or deadlock on them); now the second waits and
+      // applies its whole list after the first, so the template is always one
+      // editor's list. No row is the 404 the outside read used to give.
+      const locked = await tx.$queryRaw<{ id: string }[]>`
+        SELECT "id" FROM "ChecklistTemplate" WHERE "id" = ${id}::uuid FOR UPDATE`;
+      if (locked.length === 0) throw this.templateNotFound();
+
+      const data = {
+        ...(dto.name === undefined ? {} : { name: dto.name }),
+        ...(dto.description === undefined ? {} : { description: dto.description }),
+        ...(dto.isActive === undefined ? {} : { isActive: dto.isActive }),
+      };
+      if (Object.keys(data).length > 0) await tx.checklistTemplate.update({ where: { id }, data });
 
       if (dto.items) {
-        const keep = new Set(dto.items.map((i) => i.sortOrder));
-        const doomed = template.items.filter((i) => !keep.has(i.sortOrder));
-        if (doomed.length > 0) {
-          const used = await tx.taskChecklistResult.findMany({
-            where: { templateItemId: { in: doomed.map((i) => i.id) } },
-            select: { templateItemId: true },
-            distinct: ['templateItemId'],
-          });
-          const usedIds = new Set(used.map((u) => u.templateItemId));
-          const removable = doomed.filter((i) => !usedIds.has(i.id)).map((i) => i.id);
-          if (removable.length > 0) {
-            await tx.checklistTemplateItem.deleteMany({ where: { id: { in: removable } } });
-          }
-        }
-        for (const item of dto.items) {
-          await tx.checklistTemplateItem.upsert({
-            where: { templateId_sortOrder: { templateId: id, sortOrder: item.sortOrder } },
-            create: { templateId: id, ...item },
-            update: {
-              label: item.label,
-              requiresPhoto: item.requiresPhoto,
-              requiresNote: item.requiresNote,
-              failCreatesTask: item.failCreatesTask,
-            },
-          });
-        }
+        // Dropped items are computed here, under the lock, from the rows as
+        // they are now, not from a read taken before the transaction.
+        const keep = dto.items.map((i) => i.sortOrder);
+        await tx.$executeRaw`
+          DELETE FROM "ChecklistTemplateItem" AS i
+          WHERE i."templateId" = ${id}::uuid
+            AND NOT (i."sortOrder" = ANY(${keep}::int[]))
+            AND NOT EXISTS (SELECT 1 FROM "TaskChecklistResult" r WHERE r."templateItemId" = i."id")`;
+        // Arrays rather than a VALUES list, so the SQL text is the same for any
+        // item count and the prepared statement is reused.
+        const items = dto.items;
+        await tx.$executeRaw`
+          INSERT INTO "ChecklistTemplateItem"
+            ("id", "templateId", "sortOrder", "label", "requiresPhoto", "requiresNote", "failCreatesTask")
+          SELECT gen_random_uuid(), ${id}::uuid, v.sort, v.label, v.photo, v.note, v.fail
+          FROM unnest(
+            ${items.map((i) => i.sortOrder)}::int[],
+            ${items.map((i) => i.label)}::text[],
+            ${items.map((i) => i.requiresPhoto)}::boolean[],
+            ${items.map((i) => i.requiresNote)}::boolean[],
+            ${items.map((i) => i.failCreatesTask)}::boolean[]
+          ) AS v(sort, label, photo, note, fail)
+          ON CONFLICT ("templateId", "sortOrder") DO UPDATE SET
+            "label" = EXCLUDED."label",
+            "requiresPhoto" = EXCLUDED."requiresPhoto",
+            "requiresNote" = EXCLUDED."requiresNote",
+            "failCreatesTask" = EXCLUDED."failCreatesTask"`;
       }
 
       return tx.checklistTemplate.findUniqueOrThrow({
         where: { id },
         include: TEMPLATE_INCLUDE,
       });
-    });
+      // Fixed size now; kept for its 10 s wait for a pooled connection.
+    }, sizedTxOptions(7));
 
     return toTemplateView(row);
   }

@@ -79,7 +79,6 @@ export const updateUserSchema = z
   .object({
     username: usernameSchema.optional(),
     email: emailSchema.nullish(),
-    status: z.enum(['ACTIVE', 'SUSPENDED']).optional(),
   })
   .strict();
 export type UpdateUserDto = z.infer<typeof updateUserSchema>;

@@ -1,4 +1,4 @@
-import { HttpStatus, Injectable } from '@nestjs/common';
+import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { Prisma, type TaskStatus } from '@prisma/client';
 import {
@@ -34,7 +34,18 @@ const ZERO = new Decimal(0);
 const CONSUMPTION_TYPES = ['ISSUED', 'WASTAGE'] as const;
 
 export const CONSUMPTION_TOP_N = 20;
-const DASHBOARD_TTL_SECONDS = 60;
+// Dashboard freshness. Younger than FRESH: served as is. Between FRESH and
+// MAX_STALE: served at once while one background rebuild replaces it, so the
+// ~1 s rebuild is never on the click path. Older than MAX_STALE, or never
+// built: built while the request waits, as before. A tile is therefore at most
+// MAX_STALE old, and normally under FRESH.
+const DASHBOARD_FRESH_SECONDS = 60;
+const DASHBOARD_MAX_STALE_SECONDS = 300;
+
+interface CachedDashboard {
+  builtAt: number;
+  payload: Record<string, unknown>;
+}
 const DASHBOARD_SERIES_DAYS = 14;
 // Queries one dashboard build keeps in flight. The Prisma pool is 3 to 5
 // connections shared by every request, so a build that fires fifteen at once
@@ -66,6 +77,7 @@ export class AnalyticsService {
   // Identical dashboards requested while one is being built share that build,
   // so a refresh storm costs one set of queries instead of one per tab.
   private readonly dashboardBuilds = new Map<string, Promise<Record<string, unknown>>>();
+  private readonly log = new Logger(AnalyticsService.name);
 
   constructor(
     private readonly prisma: PrismaService,
@@ -684,13 +696,33 @@ export class AnalyticsService {
 
   async dashboard(user: AuthedUser, scope: RequestScope) {
     const businessDate = toBusinessDate();
-    const variant = variantFor(user.roleKey);
+    const variant = variantFor(user);
     const outletHash = createHash('sha1').update([...scope.outletIds].sort().join(',')).digest('hex').slice(0, 12);
-    const cacheKey = `analytics:dash:${variant}:${outletHash}:${businessDate}`;
+    // Same key parts as before (variant from permissions, the caller's outlet
+    // set, the business date), so no entry is ever shared across outlets or
+    // days. "dash2" because the stored shape changed.
+    const cacheKey = `analytics:dash2:${variant}:${outletHash}:${businessDate}`;
 
-    const cached = await this.redis.get<Record<string, unknown>>(cacheKey);
-    if (cached) return cached;
+    const cached = await this.redis.get<CachedDashboard>(cacheKey);
+    const age = cached ? Date.now() - cached.builtAt : Number.POSITIVE_INFINITY;
+    if (cached && age < DASHBOARD_FRESH_SECONDS * 1000) return cached.payload;
 
+    const rebuild = () => this.buildDashboard(cacheKey, variant, businessDate, scope);
+    if (cached && age < DASHBOARD_MAX_STALE_SECONDS * 1000) {
+      // A failed rebuild keeps the last good copy until it ages out.
+      rebuild().catch((err: unknown) => this.log.warn(`dashboard refresh failed: ${(err as Error).message}`));
+      return cached.payload;
+    }
+    return rebuild();
+  }
+
+  /** One build per cache key at a time; concurrent callers share it. */
+  private buildDashboard(
+    cacheKey: string,
+    variant: DashboardVariant,
+    businessDate: string,
+    scope: RequestScope,
+  ): Promise<Record<string, unknown>> {
     const building = this.dashboardBuilds.get(cacheKey);
     if (building) return building;
 
@@ -702,9 +734,9 @@ export class AnalyticsService {
             ? await this.outletDashboard(businessDate, scope)
             : await this.functionalDashboard(businessDate, scope);
 
-      // Nothing invalidates this. A tile can be 60 seconds stale, and write
-      // through invalidation for nine tiles buys less than it costs.
-      await this.redis.set(cacheKey, payload, DASHBOARD_TTL_SECONDS);
+      // Nothing invalidates this; freshness is time based (see the constants).
+      const entry: CachedDashboard = { builtAt: Date.now(), payload };
+      await this.redis.set(cacheKey, entry, DASHBOARD_MAX_STALE_SECONDS);
       return payload;
     })().finally(() => this.dashboardBuilds.delete(cacheKey));
     this.dashboardBuilds.set(cacheKey, build);
@@ -1330,9 +1362,14 @@ function assertSpan(from: string, to: string, maxDays: number): void {
   }
 }
 
-function variantFor(roleKey: string): DashboardVariant {
-  if (roleKey === 'OWNER') return 'owner';
-  if (roleKey === 'OPERATIONS_MANAGER' || roleKey === 'STORE_MANAGER') return 'outlet';
+/**
+ * Owner and Admin get the owner dashboard. Anyone else who can read sales
+ * reports gets the outlet dashboard with money on it; everyone else gets the
+ * operational tiles only. Decided by permissions, not by a role name.
+ */
+function variantFor(user: AuthedUser): DashboardVariant {
+  if (user.fullAccess) return 'owner';
+  if (Object.hasOwn(user.grants, 'analytics.sales.read')) return 'outlet';
   return 'functional';
 }
 

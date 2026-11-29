@@ -10,7 +10,8 @@ export interface AccessClaims {
   employeeId: string | null;
   outletIds: string[];
   scope: OutletScope;
-  permHash: string;
+  /** User.accessVersion at issue time. */
+  av: number;
   mustReset: boolean;
   jti: string;
 }
@@ -36,8 +37,13 @@ export class TokenService {
       employeeId: c.employeeId ?? null,
       outletIds: c.outletIds ?? [],
       scope: c.scope,
-      permHash: c.permHash,
+      // A token from before the access model has no version: it reads as stale
+      // and the client refreshes once.
+      av: typeof c.av === 'number' ? c.av : -1,
       mustReset: c.mustReset,
+      systemRole: null,
+      fullAccess: false,
+      grants: {},
     };
   }
 

@@ -1,5 +1,7 @@
 # Employee identity and dashboard accounts: analysis for Amendment 1.2
 
+> **Amendment 1.3 (approved architecture, not implemented, 28 November 2026).** Everything in this document about **dashboard accounts** (who creates them, roles, password reset authority, dashboard login) is superseded by [Dashboard access control](../../src/14a-dashboard-access-control.md). What remains here is the record of the employee-identity work, which is now the separate **Employee scope** and is not part of the access-control revision. The code described in section 13 is unchanged.
+
 **Status: DRAFT amendment, implemented and tested on an isolated database
 (27 October 2026). Not deployed.** Sections 1 to 12 were written before any code
 changed and describe the system **as it was**, which is why they say things like

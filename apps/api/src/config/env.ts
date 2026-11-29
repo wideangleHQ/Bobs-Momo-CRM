@@ -8,7 +8,18 @@ const envSchema = z.object({
 
   DATABASE_URL: z.string().min(1),
   DIRECT_URL: z.string().min(1),
+  // redis:// locally, rediss:// (TLS) for Upstash. See REDIS_DEPLOYMENT_GUIDE.md.
   REDIS_URL: z.string().min(1).optional(),
+  // Unset: required in production and staging, optional elsewhere. Required means
+  // no in-process fallback, the API refuses to start without Redis, and readiness
+  // fails while Redis is down.
+  REDIS_REQUIRED: z.enum(['true', 'false']).optional(),
+  // Prepended to every key ("bobs-momo:prod" -> "bobs-momo:prod:idem:..."). Empty
+  // keeps the original bare key names.
+  REDIS_KEY_PREFIX: z
+    .string()
+    .regex(/^[A-Za-z0-9:_-]*$/, 'letters, digits, ":", "_" and "-" only')
+    .default(''),
 
   JWT_ACCESS_SECRET: z.string().min(32),
   JWT_REFRESH_SECRET: z.string().min(32),
@@ -67,6 +78,65 @@ export function dbPoolSize(): number {
   return e.NODE_ENV === 'test' ? 10 : 3;
 }
 
+export interface RedisConfig {
+  url: string | null;
+  required: boolean;
+  /** Empty, or ends with ":". */
+  keyPrefix: string;
+  tls: boolean;
+  /** host:port only, never the password. Safe to log. */
+  target: string;
+}
+
+/**
+ * Validated Redis settings. Throws at boot with a message that never contains the
+ * URL or its password.
+ */
+export function redisConfig(e: Pick<Env, 'NODE_ENV' | 'REDIS_URL' | 'REDIS_REQUIRED' | 'REDIS_KEY_PREFIX'> = env()): RedisConfig {
+  const prod = e.NODE_ENV === 'production' || e.NODE_ENV === 'staging';
+  const required = e.REDIS_REQUIRED === undefined ? prod : e.REDIS_REQUIRED === 'true';
+  const raw = e.REDIS_URL?.trim() || null;
+  const prefix = e.REDIS_KEY_PREFIX.replace(/:+$/, '');
+
+  // Keeps a developer machine out of production keys and production out of local ones,
+  // even if both point at the same server by mistake.
+  if (!prod && /(^|:)prod$/.test(prefix)) {
+    throw new Error(`REDIS_KEY_PREFIX "${prefix}" is the production namespace; NODE_ENV is ${e.NODE_ENV}`);
+  }
+  if (prod && /(^|:)local$/.test(prefix)) {
+    throw new Error(`REDIS_KEY_PREFIX "${prefix}" is the local namespace; NODE_ENV is ${e.NODE_ENV}`);
+  }
+
+  if (!raw) {
+    if (required) throw new Error('REDIS_URL is not set and REDIS_REQUIRED is true');
+    return { url: null, required, keyPrefix: prefix ? `${prefix}:` : '', tls: false, target: 'none' };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error('REDIS_URL is not a valid URL (expected redis:// or rediss://)');
+  }
+  if (parsed.protocol !== 'redis:' && parsed.protocol !== 'rediss:') {
+    throw new Error(`REDIS_URL must start with redis:// or rediss://, not ${parsed.protocol}//`);
+  }
+  if (!parsed.hostname) throw new Error('REDIS_URL has no host');
+  const tls = parsed.protocol === 'rediss:';
+  const local = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(parsed.hostname);
+  // Upstash only accepts TLS, and nothing should cross the internet in clear text.
+  if (prod && !tls && !local) {
+    throw new Error('REDIS_URL must use rediss:// (TLS) in production');
+  }
+  return {
+    url: raw,
+    required,
+    keyPrefix: prefix ? `${prefix}:` : '',
+    tls,
+    target: `${parsed.hostname}:${parsed.port || '6379'}`,
+  };
+}
+
 /**
  * The browser sends Origin as scheme://host[:port] with no path and no trailing
  * slash, and the cors middleware compares it byte for byte. A value pasted into a
@@ -89,9 +159,18 @@ export function corsOrigins(): string[] {
   return parseCorsOrigins(env().CORS_ORIGINS);
 }
 
+/**
+ * Seconds a browser may reuse a preflight answer. Every authenticated call is
+ * a non-simple request (Authorization header, JSON body, Idempotency-Key), so
+ * without this the browser repeats the OPTIONS request every 5 seconds and most
+ * clicks pay two round trips to the API instead of one. Chromium caps the value
+ * at 7200; Firefox honours up to 86400.
+ */
+export const CORS_PREFLIGHT_MAX_AGE_SECONDS = 7200;
+
 /** Shared by main.ts and the CORS tests so they cannot drift apart. */
 export function corsOptions() {
-  return { origin: corsOrigins(), credentials: true };
+  return { origin: corsOrigins(), credentials: true, maxAge: CORS_PREFLIGHT_MAX_AGE_SECONDS };
 }
 
 // The two secrets doing double duty would make a refresh token a valid access

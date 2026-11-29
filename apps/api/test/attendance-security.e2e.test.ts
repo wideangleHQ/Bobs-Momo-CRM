@@ -220,7 +220,7 @@ describe('authentication', () => {
       employeeId: null,
       outletIds: [outletId],
       scope: 'OWN_OUTLET',
-      permHash: 'stale',
+      av: -5,
       mustReset: false,
     });
     const res = await call('GET', '/attendance/verification-queue', undefined, stale);

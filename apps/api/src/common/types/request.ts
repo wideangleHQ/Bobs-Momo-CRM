@@ -1,6 +1,7 @@
 import { NotFoundException } from '@nestjs/common';
 import type { Request } from 'express';
-import type { PermissionKey, ScopeModifier } from '@bobs-momo/shared';
+import type { PermissionKey, ScopeModifier, SystemRole } from '@bobs-momo/shared';
+import type { Grants } from '../access/resolve';
 
 export type OutletScope = 'ALL_OUTLETS' | 'OWN_OUTLET';
 
@@ -10,13 +11,21 @@ export interface AuthedUser {
   employeeId: string | null;
   outletIds: string[];
   scope: OutletScope;
-  permHash: string;
+  /** Access version the token was issued at. Compared on every request. */
+  av: number;
   mustReset: boolean;
+  /** Filled by JwtAuthGuard from AccessService, never from the token. */
+  systemRole: SystemRole | null;
+  fullAccess: boolean;
+  grants: Grants;
 }
 
 export interface Grant {
   key: PermissionKey;
   modifier: ScopeModifier;
+  allOutlets: boolean;
+  /** For modifier O: the outlets configured for the key's module. */
+  outletIds: string[];
 }
 
 /** What every repository drops into its `where` clause. */

@@ -4,6 +4,7 @@ import './globals.css';
 import { QueryProvider } from '@/lib/query';
 import { AuthProvider } from '@/lib/auth';
 import { ToastProvider } from '@/components/ui/toast';
+import { WebVitalsReporter } from '@/components/web-vitals-reporter';
 
 const poppins = Poppins({
   subsets: ['latin'],
@@ -29,6 +30,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en" className={poppins.variable}>
       <body className="min-h-dvh">
+        <WebVitalsReporter />
         <QueryProvider>
           <AuthProvider>
             <ToastProvider>{children}</ToastProvider>

@@ -20,26 +20,54 @@ export class InventoryRepository {
   constructor(private readonly prisma: PrismaService) {}
 
   /**
-   * Locks the balance row for this item and outlet, creating it on first use.
+   * Locks the balance rows for these item and outlet pairs, creating any that
+   * do not exist yet. Two statements whatever the number of pairs.
+   *
    * The insert has to happen before the lock: FOR UPDATE on a row that does not
    * exist locks nothing, and two concurrent first transactions would otherwise
-   * create two balance rows for the same pair.
+   * create two balance rows for the same pair. The rows are locked in id order,
+   * so two transactions touching the same items always queue instead of
+   * deadlocking, whatever order their lines arrived in.
    */
-  async lockStock(tx: Tx, itemId: string, outletId: string): Promise<LockedStockRow> {
+  async lockStocks(
+    tx: Tx,
+    pairs: { itemId: string; outletId: string }[],
+  ): Promise<LockedStockRow[]> {
+    const itemIds = pairs.map((p) => p.itemId);
+    const outletIds = pairs.map((p) => p.outletId);
     await tx.$executeRaw`
       INSERT INTO "ItemStock" ("id", "itemId", "outletId", "qtyOnHand", "updatedAt")
-      VALUES (gen_random_uuid(), ${itemId}::uuid, ${outletId}::uuid, 0, (now() AT TIME ZONE 'UTC'))
+      SELECT gen_random_uuid(), k."itemId", k."outletId", 0, (now() AT TIME ZONE 'UTC')
+      FROM unnest(${itemIds}::uuid[], ${outletIds}::uuid[]) AS k("itemId", "outletId")
       ON CONFLICT ("itemId", "outletId") DO NOTHING`;
 
-    const rows = await tx.$queryRaw<LockedStockRow[]>`
-      SELECT "id", "itemId", "outletId", "qtyOnHand", "reorderLevel", "lastAlertAt"
-      FROM "ItemStock"
-      WHERE "itemId" = ${itemId}::uuid AND "outletId" = ${outletId}::uuid
-      FOR UPDATE`;
+    return tx.$queryRaw<LockedStockRow[]>`
+      SELECT s."id", s."itemId", s."outletId", s."qtyOnHand", s."reorderLevel", s."lastAlertAt"
+      FROM "ItemStock" s
+      JOIN unnest(${itemIds}::uuid[], ${outletIds}::uuid[]) AS k("itemId", "outletId")
+        ON s."itemId" = k."itemId" AND s."outletId" = k."outletId"
+      ORDER BY s."id"
+      FOR UPDATE OF s`;
+  }
 
-    const row = rows[0];
-    if (!row) throw new Error(`ItemStock row vanished for ${itemId}/${outletId}`);
-    return row;
+  /** New balances, and the alert stamp where an alert fired, in one statement. */
+  async writeBalances(
+    tx: Tx,
+    rows: { id: string; qtyOnHand: Prisma.Decimal; alerted: boolean }[],
+  ): Promise<void> {
+    // Arrays rather than a VALUES list, so the SQL text is the same for any
+    // number of rows and the prepared statement is reused.
+    await tx.$executeRaw`
+      UPDATE "ItemStock" AS s
+      SET "qtyOnHand" = v.qty,
+          "updatedAt" = (now() AT TIME ZONE 'UTC'),
+          "lastAlertAt" = CASE WHEN v.alerted THEN (now() AT TIME ZONE 'UTC') ELSE s."lastAlertAt" END
+      FROM unnest(
+        ${rows.map((r) => r.id)}::uuid[],
+        ${rows.map((r) => r.qtyOnHand.toFixed(3))}::numeric[],
+        ${rows.map((r) => r.alerted)}::boolean[]
+      ) AS v(id, qty, alerted)
+      WHERE s."id" = v.id`;
   }
 
   findItem(id: string) {
@@ -111,20 +139,12 @@ export class InventoryRepository {
     });
   }
 
-  createTransaction(tx: Tx, data: Prisma.StockTransactionUncheckedCreateInput) {
-    return tx.stockTransaction.create({ data });
+  createTransactions(tx: Tx, data: Prisma.StockTransactionCreateManyInput[]) {
+    return tx.stockTransaction.createManyAndReturn({ data });
   }
 
-  setBalance(tx: Tx, id: string, qtyOnHand: Prisma.Decimal) {
-    return tx.itemStock.update({ where: { id }, data: { qtyOnHand } });
-  }
-
-  markAlerted(tx: Tx, id: string) {
-    return tx.itemStock.update({ where: { id }, data: { lastAlertAt: new Date() } });
-  }
-
-  createOutboxEvent(tx: Tx, data: Prisma.OutboxEventUncheckedCreateInput) {
-    return tx.outboxEvent.create({ data });
+  createOutboxEvents(tx: Tx, data: Prisma.OutboxEventCreateManyInput[]) {
+    return tx.outboxEvent.createMany({ data });
   }
 
   countOpeningOnDate(tx: Tx, itemId: string, outletId: string, businessDate: Date) {

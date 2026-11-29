@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { Prisma, type TaskStatus } from '@prisma/client';
 import { CronExpressionParser } from 'cron-parser';
@@ -27,6 +28,7 @@ import {
 import { DomainError } from '../../common/errors/domain.error';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import type { AuthedUser, RequestScope } from '../../common/types/request';
+import { sizedTxOptions } from '../../common/prisma/transaction-options';
 
 const IST = 'Asia/Kolkata';
 
@@ -557,7 +559,7 @@ export class TasksService {
       await tx.auditLog.create({
         data: {
           actorId: user.sub,
-          actorLabel: user.roleKey,
+          actorLabel: user.systemRole ?? (user.roleKey || 'user'),
           action: 'task.task.cancel',
           entityType: 'Task',
           entityId: id,
@@ -697,14 +699,13 @@ export class TasksService {
       });
     }
 
-    const attachmentIds = new Set(
-      (
-        await this.prisma.taskAttachment.findMany({
-          where: { taskId: id },
-          select: { id: true },
-        })
-      ).map((a) => a.id),
-    );
+    // Two independent reads at once. The store manager is only needed for a
+    // follow-up, but asking in parallel costs nothing on the success path.
+    const [attachmentRows, storeManagerId] = await Promise.all([
+      this.prisma.taskAttachment.findMany({ where: { taskId: id }, select: { id: true } }),
+      this.storeManagerOf(task.outletId),
+    ]);
+    const attachmentIds = new Set(attachmentRows.map((a) => a.id));
 
     // NA skips both. "The fryer was not used today" is a real answer, and
     // demanding a photo of an unused fryer teaches staff to photograph anything.
@@ -723,112 +724,153 @@ export class TasksService {
       }
     }
 
-    const storeManagerId = await this.storeManagerOf(task.outletId);
     const createdById = user.employeeId ?? task.createdById;
     const now = new Date();
+    const completedAt = task.completedAt ?? now;
+    // The last answer for an item wins, as it did when each one was upserted
+    // in turn. A single INSERT ... ON CONFLICT cannot touch a row twice.
+    const answers = [...new Map(dto.results.map((r) => [r.templateItemId, r])).values()];
+    const position = new Map(dto.results.map((r, i) => [r.templateItemId, i]));
+
+    // A failed item with failCreatesTask needs a follow-up, in body order. The
+    // title is the key: one follow-up per title per audit, as before.
+    const failures = dto.results.flatMap((result) => {
+      const item = byId.get(result.templateItemId);
+      if (!item || result.result !== 'FAIL' || !item.failCreatesTask) return [];
+      return [{ result, item, title: `Fix: ${item.label}`.slice(0, 120) }];
+    });
 
     // One transaction covers the results, the follow-ups and the parent status.
     // A failure recorded with no follow-up is worse than not looking, because
-    // the audit trail then says somebody did.
+    // the audit trail then says somebody did. A fixed number of statements:
+    // 4 with no new follow-up, 7 with any, whatever the checklist length.
     const outcome = await this.prisma.$transaction(async (tx) => {
-      for (const result of dto.results) {
-        await tx.taskChecklistResult.upsert({
-          where: { taskId_templateItemId: { taskId: id, templateItemId: result.templateItemId } },
-          create: {
-            taskId: id,
-            templateItemId: result.templateItemId,
-            result: result.result,
-            note: result.note ?? null,
-            attachmentId: result.attachmentId ?? null,
-          },
-          update: {
-            result: result.result,
-            note: result.note ?? null,
-            attachmentId: result.attachmentId ?? null,
-            recordedAt: now,
-          },
-        });
+      // First, so it takes the task's row lock: a second submit of the same
+      // task waits here until this one commits, then sees its follow-ups.
+      // Conditional, because the status check above ran outside the
+      // transaction and the task may have been cancelled since.
+      const claimed = await tx.task.updateMany({
+        where: { id, status: { in: CHECKLIST_SUBMITTABLE } },
+        data: { status: 'COMPLETED', completedAt },
+      });
+      if (claimed.count === 0) {
+        const current = await tx.task.findUniqueOrThrow({ where: { id }, select: { status: true } });
+        throw DomainError.conflict(
+          TASK_ERRORS.TASK_INVALID_TRANSITION,
+          `A ${current.status.toLowerCase()} task takes no checklist`,
+          { currentStatus: current.status },
+        );
       }
 
-      const followUps: { id: string; title: string; priority: string; dueAt: string }[] = [];
-      for (const result of dto.results) {
-        const item = byId.get(result.templateItemId);
-        if (!item || result.result !== 'FAIL' || !item.failCreatesTask) continue;
+      // Arrays rather than a VALUES list, so the SQL text is the same for any
+      // checklist length and the prepared statement is reused.
+      await tx.$executeRaw`
+        INSERT INTO "TaskChecklistResult"
+          ("id", "taskId", "templateItemId", "result", "note", "attachmentId", "recordedAt")
+        SELECT gen_random_uuid(), ${id}::uuid, v.item, v.result::"ChecklistItemResult", v.note, v.att,
+          (${now.toISOString()}::timestamptz AT TIME ZONE 'UTC')
+        FROM unnest(
+          ${answers.map((r) => r.templateItemId)}::uuid[],
+          ${answers.map((r) => r.result)}::text[],
+          ${answers.map((r) => r.note ?? null)}::text[],
+          -- via text[]: an all-null array arrives typed as integer[].
+          ${answers.map((r) => r.attachmentId ?? null)}::text[]::uuid[]
+        ) AS v(item, result, note, att)
+        ON CONFLICT ("taskId", "templateItemId") DO UPDATE SET
+          "result" = EXCLUDED."result",
+          "note" = EXCLUDED."note",
+          "attachmentId" = EXCLUDED."attachmentId",
+          "recordedAt" = EXCLUDED."recordedAt"`;
 
-        const title = `Fix: ${item.label}`.slice(0, 120);
+      type FollowUp = { id: string; title: string; priority: string; dueAt: string };
+      const followUps: FollowUp[] = [];
+      if (failures.length > 0) {
         // The result upsert is idempotent, a child insert is not. Without this
         // check a double-tapped submit leaves two "Fix: chimney filter" tasks.
-        const existing = await tx.task.findFirst({ where: { parentTaskId: id, title } });
-        if (existing) {
-          followUps.push({
-            id: existing.id,
-            title: existing.title,
-            priority: existing.priority,
-            dueAt: existing.dueAt?.toISOString() ?? '',
+        const existing = await tx.task.findMany({
+          where: { parentTaskId: id, title: { in: failures.map((f) => f.title) } },
+        });
+        const byTitle = new Map<string, FollowUp>();
+        for (const row of existing) {
+          if (byTitle.has(row.title)) continue;
+          byTitle.set(row.title, {
+            id: row.id,
+            title: row.title,
+            priority: row.priority,
+            dueAt: row.dueAt?.toISOString() ?? '',
           });
-          continue;
         }
 
-        const child = await tx.task.create({
-          data: {
-            kind: 'ONE_OFF',
-            title,
-            description: result.note ?? null,
-            outletId: task.outletId,
-            departmentId: task.departmentId,
+        const dueAt = new Date(now.getTime() + AUDIT_FOLLOW_UP_HOURS * 60 * 60 * 1000);
+        const fresh: (typeof failures)[number][] = [];
+        for (const failure of failures) {
+          if (byTitle.has(failure.title)) continue;
+          const childId = randomUUID();
+          byTitle.set(failure.title, {
+            id: childId,
+            title: failure.title,
             // HIGH, not URGENT. A priority level that fires automatically stops
             // meaning anything inside a week.
             priority: 'HIGH',
-            assigneeId: storeManagerId,
-            createdById,
-            parentTaskId: id,
-            dueAt: new Date(now.getTime() + AUDIT_FOLLOW_UP_HOURS * 60 * 60 * 1000),
-            requiresVerification: true,
-            businessDate: task.businessDate,
-          },
-        });
-        await tx.outboxEvent.create({
-          data: {
-            eventKey: 'AUDIT_ITEM_FAILED',
-            aggregateType: 'Task',
-            aggregateId: child.id,
-            payload: {
-              auditTaskId: id,
+            dueAt: dueAt.toISOString(),
+          });
+          fresh.push(failure);
+        }
+
+        if (fresh.length > 0) {
+          await tx.task.createMany({
+            data: fresh.map((f) => ({
+              id: byTitle.get(f.title)!.id,
+              kind: 'ONE_OFF' as const,
+              title: f.title,
+              description: f.result.note ?? null,
               outletId: task.outletId,
-              templateItemId: item.id,
-              label: item.label,
-              note: result.note ?? null,
-              followUpTaskId: child.id,
-              dueAt: child.dueAt?.toISOString() ?? null,
+              departmentId: task.departmentId,
+              priority: 'HIGH' as const,
               assigneeId: storeManagerId,
-            },
-          },
-        });
-        followUps.push({
-          id: child.id,
-          title: child.title,
-          priority: child.priority,
-          dueAt: child.dueAt?.toISOString() ?? '',
-        });
+              createdById,
+              parentTaskId: id,
+              dueAt,
+              requiresVerification: true,
+              businessDate: task.businessDate,
+            })),
+          });
+          await tx.outboxEvent.createMany({
+            data: fresh.map((f) => ({
+              eventKey: 'AUDIT_ITEM_FAILED',
+              aggregateType: 'Task',
+              aggregateId: byTitle.get(f.title)!.id,
+              payload: {
+                auditTaskId: id,
+                outletId: task.outletId,
+                templateItemId: f.item.id,
+                label: f.item.label,
+                note: f.result.note ?? null,
+                followUpTaskId: byTitle.get(f.title)!.id,
+                dueAt: dueAt.toISOString(),
+                assigneeId: storeManagerId,
+              },
+            })),
+          });
+        }
+        // One entry per failing answer, in body order, as before.
+        for (const failure of failures) followUps.push(byTitle.get(failure.title)!);
       }
 
-      const parent = await tx.task.update({
-        where: { id },
-        data: { status: 'COMPLETED', completedAt: task.completedAt ?? now },
-      });
       const results = await tx.taskChecklistResult.findMany({
         where: { taskId: id },
         orderBy: { recordedAt: 'asc' },
       });
-      return { parent, results, followUps };
-    });
+      // Answers written together share a timestamp; keep them in body order,
+      // which is the order the one-by-one inserts used to give them.
+      const rank = (r: { templateItemId: string }) => position.get(r.templateItemId) ?? Infinity;
+      results.sort((a, b) => a.recordedAt.getTime() - b.recordedAt.getTime() || rank(a) - rank(b));
+      return { results, followUps };
+      // 8 statements at most now; kept for its 10 s wait for a pooled connection.
+    }, sizedTxOptions(8));
 
     return {
-      task: {
-        id: outcome.parent.id,
-        status: outcome.parent.status,
-        completedAt: outcome.parent.completedAt?.toISOString() ?? null,
-      },
+      task: { id, status: 'COMPLETED' as const, completedAt: completedAt.toISOString() },
       results: outcome.results.map((r) => ({
         templateItemId: r.templateItemId,
         result: r.result,

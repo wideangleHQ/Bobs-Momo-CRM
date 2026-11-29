@@ -285,6 +285,8 @@ after the user record is disabled and their name changes.
 
 ### Audited actions
 
+> **Amendment 1.3 (approved architecture, not implemented, 28 November 2026).** Access-control events to add (users, positions, overrides, outlet access, protected-action refusals, Owner recovery) are listed in [section 15](14a-dashboard-access-control.md#15-audit-logging). The audit log becomes readable by Owner and Admin only.
+
 | Action key | Entity | Typically performed by | `before` | `after` | Retention |
 |---|---|---|---|---|---|
 | `inventory.transaction.create` | StockTransaction | Inventory Manager, Kitchen Manager | null | type, quantity, signedQty, balanceAfter, reason | forever |

@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { NAV_ITEMS, type NavItem } from '@/lib/nav.config';
-import { useCan, useSession, type SessionUser } from '@/lib/auth';
+import { accountLabel, useCan, useSession, type SessionUser } from '@/lib/auth';
 import { cn } from '@/lib/cn';
 import { Icon } from '@/components/ui/icons';
 import { Sheet } from '@/components/ui/sheet';
@@ -228,7 +228,7 @@ function Sidebar({
             <div className="flex-1 min-w-0">
               <p className="truncate text-sm font-semibold text-[var(--color-text)]">{user.fullName}</p>
               <p className="truncate text-[11px] font-medium text-[var(--color-text-muted)] uppercase tracking-wider">
-                {user.roleKey.replace(/_/g, ' ')}
+                {accountLabel(user) || user.username}
               </p>
             </div>
             <Icon name="chevronRight" className="h-3.5 w-3.5 text-[var(--color-border-strong)] flex-shrink-0" />

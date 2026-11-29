@@ -26,8 +26,8 @@ import {
   Permissions,
   Public,
 } from '../../common/decorators/permissions.decorator';
-import { CurrentUser, Scope } from '../../common/decorators/current-user.decorator';
-import type { AuthedRequest, AuthedUser, RequestScope } from '../../common/types/request';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import type { AuthedRequest, AuthedUser } from '../../common/types/request';
 import { AuthService, type RequestCtx, type TokenPair } from './auth.service';
 
 const COOKIE = 'bm_rt';
@@ -117,9 +117,8 @@ export class AuthController {
     @Body(new ZodValidationPipe(adminResetSchema)) dto: AdminResetDto,
     @Req() req: AuthedRequest,
     @CurrentUser() user: AuthedUser,
-    @Scope() scope: RequestScope,
   ) {
-    return this.auth.adminReset(dto, user, scope.outletIds, ctxOf(req));
+    return this.auth.adminReset(dto, user, ctxOf(req));
   }
 
   private respondWithPair(res: Response, pair: TokenPair) {

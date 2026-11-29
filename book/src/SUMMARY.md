@@ -28,6 +28,7 @@
 
 - [Authentication](13-authentication.md)
 - [Roles, permissions and outlet scope](14-rbac-and-permissions.md)
+- [Dashboard user management and access control (Amendment 1.3)](14a-dashboard-access-control.md)
 - [API conventions](15-api-conventions.md)
 
 # Part V: Operations modules
@@ -51,7 +52,7 @@
 - [Attendance implementation audit](../docs/attendance/attendance-implementation-audit.md)
 - [Attendance open decisions](../docs/attendance/attendance-open-decisions.md)
 
-# Part VI-B: Employee identity (Amendment 1.2, draft)
+# Part VI-B: Employee identity (Amendment 1.2, Employee scope)
 
 - [Employee identity and dashboard accounts](../docs/identity/employee-identity-and-dashboard-accounts.md)
 

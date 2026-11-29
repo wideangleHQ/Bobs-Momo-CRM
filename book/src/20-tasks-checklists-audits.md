@@ -1167,6 +1167,8 @@ Permission and metric tests:
 
 ## Assignee eligibility (Amendment 1.2, draft)
 
+> **Amendment 1.3 (approved architecture, not implemented, 28 November 2026).** Task assignee eligibility belongs to the Employee scope, which is outside the access-control revision ([section 24](14a-dashboard-access-control.md#24-out-of-scope)).
+
 > **Amendment 1.2 (draft, pending approval)**. Nothing here is built.
 
 A task is assigned to an `Employee` row, never to a login. A shared dashboard account

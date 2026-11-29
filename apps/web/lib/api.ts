@@ -29,6 +29,7 @@ export class ApiError extends Error {
 let accessToken: string | null = null;
 let refreshInFlight: Promise<boolean> | null = null;
 let onAuthLost: () => void = () => {};
+let onProfile: (profile: unknown) => void = () => {};
 
 export function setAccessToken(token: string | null): void {
   accessToken = token;
@@ -40,6 +41,15 @@ export function getAccessToken(): string | null {
 
 export function setAuthLostHandler(fn: () => void): void {
   onAuthLost = fn;
+}
+
+/**
+ * Receives the user profile that comes back with every successful refresh, so
+ * a page reload does not need a separate /auth/me request, and permissions in
+ * the navigation follow access changes as soon as the token is renewed.
+ */
+export function setProfileHandler(fn: (profile: unknown) => void): void {
+  onProfile = fn;
 }
 
 /**
@@ -58,9 +68,10 @@ export function refreshOnce(): Promise<boolean> {
         headers: { 'x-refresh-request': '1' },
       });
       if (!res.ok) return false;
-      const body = (await res.json()) as { accessToken?: string };
+      const body = (await res.json()) as { accessToken?: string; user?: unknown };
       if (!body.accessToken) return false;
       accessToken = body.accessToken;
+      if (body.user) onProfile(body.user);
       return true;
     } catch {
       // Gracefully handle network/CORS failures when the API is unavailable

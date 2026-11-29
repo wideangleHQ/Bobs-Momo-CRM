@@ -1,129 +1,150 @@
 'use client';
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
+import {
+  faChevronRight,
+  faClipboardCheck,
+  faIdBadge,
+  faRulerCombined,
+  faShieldHalved,
+  faStore,
+  faTags,
+  faUserGear,
+  type IconDefinition,
+} from '@fortawesome/free-solid-svg-icons';
 import { EmptyState } from '@/components/ui/empty-state';
-import { PageHeader } from '@/components/ui/page-header';
-import { useCan } from '@/lib/auth';
 import { Icon } from '@/components/ui/icons';
+import { useCan } from '@/lib/auth';
 
-const SECTIONS = [
+// Font Awesome Free, solid set (icons CC BY 4.0, code MIT). One family, one
+// weight, black by default and brand red on hover, nothing else.
+const SECTIONS: ReadonlyArray<{
+  href: string;
+  permission: string;
+  title: string;
+  description: string;
+  icon: IconDefinition;
+}> = [
   {
     href: '/admin/users',
     permission: 'admin.user.read',
-    title: 'User Accounts & Roles',
-    description: 'Manage staff logins, assign role-based permissions, and reset employee passwords.',
-    icon: 'users',
-    accentColor: 'red' as const,
+    title: 'User Management',
+    description: 'Dashboard accounts, positions, individual permissions, outlet access and passwords.',
+    icon: faUserGear,
+  },
+  {
+    href: '/admin/positions',
+    permission: 'admin.user.assign_role',
+    title: 'Positions',
+    description: 'Job titles and the baseline permissions each one gives. A user can hold several.',
+    icon: faIdBadge,
   },
   {
     href: '/admin/outlets',
     permission: 'admin.outlet.manage',
     title: 'Outlets & Store Locations',
-    description: 'Configure store outlets, department scoping, and location parameters.',
-    icon: 'building',
-    accentColor: 'amber' as const,
+    description: 'Store outlets, department scoping and location details.',
+    icon: faStore,
   },
   {
     href: '/admin/categories',
     permission: 'inventory.category.manage',
     title: 'Item Categories',
-    description: 'Manage category taxonomy for inventory items and consumption reports.',
-    icon: 'tag',
-    accentColor: 'emerald' as const,
+    description: 'Category structure for inventory items and consumption reports.',
+    icon: faTags,
   },
   {
     href: '/admin/units',
     permission: 'inventory.unit.manage',
     title: 'Measurement Units',
-    description: 'Configure official units of measure (KG, PCS, LTR) with precision constraints.',
-    icon: 'layers',
-    accentColor: 'blue' as const,
+    description: 'Units of measure such as KG, PCS and LTR, with their precision.',
+    icon: faRulerCombined,
   },
   {
     href: '/tasks/templates',
     permission: 'task.template.manage',
     title: 'Checklist Templates',
-    description: 'Design recurring shift checklists for store opening, hygiene, and kitchen closing.',
-    icon: 'clipboard',
-    accentColor: 'purple' as const,
+    description: 'Recurring checklists for opening, hygiene and kitchen closing.',
+    icon: faClipboardCheck,
   },
   {
     href: '/admin/audit-log',
     permission: 'admin.audit.read',
     title: 'System Audit Log',
-    description: 'Immutable, append-only security log tracking all critical data modifications and logins.',
-    icon: 'shield',
-    accentColor: 'zinc' as const,
+    description: 'Append-only record of sign-ins and every critical data change.',
+    icon: faShieldHalved,
   },
-] as const;
+];
 
 export default function AdminIndexPage() {
   const can = useCan();
+  const router = useRouter();
   const visible = SECTIONS.filter((section) => can(section.permission));
 
-  const colorMap = {
-    red: { bg: 'bg-red-50', text: 'text-red-600', border: 'hover:border-red-300' },
-    emerald: { bg: 'bg-emerald-50', text: 'text-emerald-600', border: 'hover:border-emerald-300' },
-    blue: { bg: 'bg-blue-50', text: 'text-blue-600', border: 'hover:border-blue-300' },
-    amber: { bg: 'bg-amber-50', text: 'text-amber-600', border: 'hover:border-amber-300' },
-    purple: { bg: 'bg-purple-50', text: 'text-purple-600', border: 'hover:border-purple-300' },
-    zinc: { bg: 'bg-zinc-100', text: 'text-zinc-700', border: 'hover:border-zinc-300' },
+  const back = () => {
+    if (typeof window !== 'undefined' && window.history.length > 1) router.back();
+    else router.push('/dashboard');
   };
 
   return (
-    <div className="w-full space-y-6 sm:space-y-8">
-      {/* ── HEADER ─────────────────────────────────────────── */}
-      <div className="pb-2 border-b border-zinc-100">
-        <PageHeader
-          title="System Administration"
-          description="User accounts, organizational structure, inventory taxonomy, and audit logs."
-        />
-      </div>
+    <div className="w-full">
+      <header className="flex items-start gap-3 border-b border-zinc-200 pb-5">
+        {/* Same back button as the shared PageHeader on every other admin page. */}
+        <button
+          type="button"
+          onClick={back}
+          aria-label="Go back"
+          title="Go back to last visited page"
+          className="-ml-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-muted)] text-[var(--color-text-muted)] transition-all duration-150 hover:bg-[var(--color-surface)] hover:border-[var(--color-border-strong)] hover:text-[var(--color-text)] outline-none focus:outline-none focus-visible:outline-none ring-0 cursor-pointer"
+        >
+          <Icon name="arrowLeft" className="h-4 w-4" />
+        </button>
+        <div className="min-w-0">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--color-primary)]">Administration</p>
+          <h1 className="mt-0.5 text-xl font-semibold tracking-tight text-[#111111] sm:text-2xl">System Administration</h1>
+          <p className="mt-1 text-sm text-zinc-600">
+            Manage user accounts, organizational structure, inventory configuration and system audit records.
+          </p>
+        </div>
+      </header>
 
       {visible.length === 0 ? (
-        <EmptyState
-          title="No admin sections for your role"
-          description="Administration is limited to system owners and operations managers. Contact an administrator if you require access."
-        />
-      ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
-          {visible.map((section) => {
-            const scheme = colorMap[section.accentColor];
-            return (
-              <Link
-                key={section.href}
-                href={section.href}
-                className={`group relative flex flex-col justify-between rounded-xl border border-zinc-200/80 bg-white p-5 sm:p-6 shadow-sm transition-all duration-200 ease-out hover:-translate-y-0.5 hover:shadow-md ${scheme.border} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500`}
-              >
-                <div>
-                  <div className="flex items-center justify-between gap-2 mb-4">
-                    <div
-                      className={`h-12 w-12 rounded-xl flex items-center justify-center flex-shrink-0 transition-transform duration-200 group-hover:scale-105 ${scheme.bg} ${scheme.text}`}
-                    >
-                      <Icon name={section.icon} className="h-6 w-6" />
-                    </div>
-                    <Icon
-                      name="arrowUpRight"
-                      className="h-4 w-4 text-zinc-300 group-hover:text-zinc-600 transition-all duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
-                    />
-                  </div>
-
-                  <h3 className="text-base sm:text-lg font-bold text-zinc-900 group-hover:text-red-600 transition-colors">
-                    {section.title}
-                  </h3>
-                  <p className="text-xs sm:text-sm text-zinc-500 mt-1.5 line-clamp-2 leading-relaxed">
-                    {section.description}
-                  </p>
-                </div>
-
-                <div className="mt-6 pt-3 border-t border-zinc-100 flex items-center gap-1.5 text-xs font-semibold text-zinc-400 group-hover:text-zinc-800 transition-colors">
-                  <span>Manage section</span>
-                  <Icon name="arrowRight" className="h-3.5 w-3.5 transition-transform group-hover:translate-x-1" />
-                </div>
-              </Link>
-            );
-          })}
+        <div className="pt-6">
+          <EmptyState
+            title="No admin sections for your account"
+            description="Administration is limited to the Owner and the Admin. Contact them if you need access."
+          />
         </div>
+      ) : (
+        <nav aria-label="Administration sections" className="pt-6">
+          <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {visible.map((section) => (
+              <li key={section.href}>
+                <Link
+                  href={section.href}
+                  className="group relative flex h-full items-start gap-3.5 rounded-md border border-zinc-200 bg-white px-4 py-4 transition-colors duration-150 hover:border-[var(--color-primary)] focus-visible:border-[var(--color-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]/25"
+                >
+                  <FontAwesomeIcon
+                    icon={section.icon}
+                    aria-hidden
+                    className="mt-0.5 h-[18px] w-[18px] shrink-0 text-[#111111] transition-colors duration-150 group-hover:text-[var(--color-primary)] group-focus-visible:text-[var(--color-primary)]"
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[15px] font-semibold leading-5 text-[#111111]">{section.title}</span>
+                    <span className="mt-1 block text-[13px] leading-5 text-zinc-600">{section.description}</span>
+                  </span>
+                  <FontAwesomeIcon
+                    icon={faChevronRight}
+                    aria-hidden
+                    className="mt-1 h-3 w-3 shrink-0 text-zinc-300 transition-all duration-150 group-hover:translate-x-0.5 group-hover:text-[var(--color-primary)] group-focus-visible:text-[var(--color-primary)]"
+                  />
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </nav>
       )}
     </div>
   );

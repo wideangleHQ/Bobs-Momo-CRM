@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { Prisma, type StockTxnType } from '@prisma/client';
 import {
@@ -15,7 +16,7 @@ import {
 import { DomainError } from '../../common/errors/domain.error';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import type { AuthedUser, RequestScope } from '../../common/types/request';
-import { InventoryRepository, type LockedStockRow } from './inventory.repository';
+import { InventoryRepository } from './inventory.repository';
 
 const { Decimal } = Prisma;
 type Decimal = Prisma.Decimal;
@@ -262,140 +263,212 @@ export class InventoryService {
     return this.prisma.$transaction((tx) => this.applyTransaction(tx, dto, user.sub));
   }
 
-  /**
-   * The single place a stock balance moves. Purchase calls this with its own
-   * transaction client so the receipt, the ledger rows and the balance either
-   * all commit or none do. Duplicating any of it would mean two code paths
-   * computing balanceAfter differently, and the ledger would stop replaying to
-   * the balance.
-   */
+  /** One movement inside the caller's transaction. A batch of one. */
   async applyTransaction(
     tx: Prisma.TransactionClient,
     input: ApplyTransactionInput,
     actorId: string,
   ): Promise<RecordedTransaction> {
-    const item = await tx.inventoryItem.findUnique({ where: { id: input.itemId } });
-    if (!item) throw this.itemNotFound();
-    if (!item.isActive) {
-      throw new DomainError(
-        HttpStatus.UNPROCESSABLE_ENTITY,
-        ERROR_CODES.INVENTORY_ITEM_INACTIVE,
-        `${item.name} is no longer in use`,
+    const [row] = await this.applyTransactions(tx, [input], actorId);
+    return row!;
+  }
+
+  /**
+   * The single place a stock balance moves. Purchase calls this with its own
+   * transaction client so the receipt, the ledger rows and the balances either
+   * all commit or none do. Duplicating any of it would mean two code paths
+   * computing balanceAfter differently, and the ledger would stop replaying to
+   * the balance.
+   *
+   * Set-based: a twelve line bill costs the same handful of statements as a
+   * one line bill (lock, ledger, balances, and alerts only when one fires),
+   * where it used to cost five statements per line. The rules are the same ones
+   * the per-line version applied, in the same order for any single movement:
+   * item exists and is active, date limits, reason, lock, opening once a day,
+   * negative stock, low-stock crossing with cooldown. Several movements of one
+   * item in a batch chain their balances in input order.
+   *
+   * `items` lets a caller that already read the items skip the read. They are
+   * read without a lock either way, exactly as before.
+   */
+  async applyTransactions(
+    tx: Prisma.TransactionClient,
+    inputs: ApplyTransactionInput[],
+    actorId: string,
+    items?: ReadonlyMap<string, { name: string; isActive: boolean }>,
+  ): Promise<RecordedTransaction[]> {
+    if (inputs.length === 0) return [];
+
+    const known =
+      items ??
+      new Map(
+        (
+          await tx.inventoryItem.findMany({
+            where: { id: { in: [...new Set(inputs.map((i) => i.itemId))] } },
+            select: { id: true, name: true, isActive: true },
+          })
+        ).map((i) => [i.id, i]),
       );
-    }
 
-    this.assertBusinessDate(input.businessDate, input.type);
-
-    const stock = await this.repo.lockStock(tx, input.itemId, input.outletId);
-    const businessDate = new Date(`${input.businessDate}T00:00:00.000Z`);
-
-    if (input.type === 'OPENING') {
-      const already = await this.repo.countOpeningOnDate(
-        tx,
-        input.itemId,
-        input.outletId,
-        businessDate,
-      );
-      if (already > 0) {
-        throw DomainError.conflict(
-          ERROR_CODES.INVENTORY_OPENING_ALREADY_RECORDED,
-          'Opening stock for this item is already recorded for that day',
+    // Everything that needs no database, in input order, before any lock.
+    for (const input of inputs) {
+      const item = known.get(input.itemId);
+      if (!item) throw this.itemNotFound();
+      if (!item.isActive) {
+        throw new DomainError(
+          HttpStatus.UNPROCESSABLE_ENTITY,
+          ERROR_CODES.INVENTORY_ITEM_INACTIVE,
+          `${item.name} is no longer in use`,
+        );
+      }
+      this.assertBusinessDate(input.businessDate, input.type);
+      if (REASON_REQUIRED.includes(input.type) && !input.reason?.trim()) {
+        throw DomainError.badRequest(
+          ERROR_CODES.INVENTORY_REASON_REQUIRED,
+          'A reason is required for this type',
         );
       }
     }
 
-    const before = new Decimal(stock.qtyOnHand);
-    const signed = signedMovement(input);
-    const after = before.plus(signed);
+    const key = (itemId: string, outletId: string) => `${itemId}/${outletId}`;
+    const pairs = new Map(inputs.map((i) => [key(i.itemId, i.outletId), i]));
+    const locked = await this.repo.lockStocks(
+      tx,
+      [...pairs.values()].map((i) => ({ itemId: i.itemId, outletId: i.outletId })),
+    );
+    const stocks = new Map(locked.map((s) => [key(s.itemId, s.outletId), s]));
 
-    if (REASON_REQUIRED.includes(input.type) && !input.reason?.trim()) {
-      throw DomainError.badRequest(
-        ERROR_CODES.INVENTORY_REASON_REQUIRED,
-        'A reason is required for this type',
-      );
+    // Running state per balance row, so two movements of one item chain.
+    const running = new Map<string, { qty: Decimal; lastAlertAt: Date | null; alerted: boolean }>();
+    const openingSeen = new Set<string>();
+    const base = Date.now();
+    const rows: Prisma.StockTransactionCreateManyInput[] = [];
+    const alerts: Prisma.OutboxEventCreateManyInput[] = [];
+    const raised: boolean[] = [];
+
+    for (const [index, input] of inputs.entries()) {
+      const k = key(input.itemId, input.outletId);
+      const stock = stocks.get(k);
+      if (!stock) throw new Error(`ItemStock row vanished for ${k}`);
+      const state = running.get(k) ?? {
+        qty: new Decimal(stock.qtyOnHand),
+        lastAlertAt: stock.lastAlertAt,
+        alerted: false,
+      };
+      running.set(k, state);
+      const businessDate = new Date(`${input.businessDate}T00:00:00.000Z`);
+
+      if (input.type === 'OPENING') {
+        const day = `${k}/${input.businessDate}`;
+        const already =
+          openingSeen.has(day) ||
+          (await this.repo.countOpeningOnDate(tx, input.itemId, input.outletId, businessDate)) > 0;
+        if (already) {
+          throw DomainError.conflict(
+            ERROR_CODES.INVENTORY_OPENING_ALREADY_RECORDED,
+            'Opening stock for this item is already recorded for that day',
+          );
+        }
+        openingSeen.add(day);
+      }
+
+      const before = state.qty;
+      const signed = signedMovement(input);
+      const after = before.plus(signed);
+      if (after.lt(0) && NEGATIVE_BLOCKED.includes(input.type)) {
+        throw new DomainError(
+          HttpStatus.UNPROCESSABLE_ENTITY,
+          ERROR_CODES.INVENTORY_NEGATIVE_STOCK_BLOCKED,
+          `Only ${before.toFixed(3)} of ${known.get(input.itemId)!.name} on hand`,
+          { onHand: before.toFixed(3), requested: signed.abs().toFixed(3) },
+        );
+      }
+
+      rows.push({
+        id: randomUUID(),
+        itemId: input.itemId,
+        outletId: input.outletId,
+        type: input.type,
+        quantity: signed.abs(),
+        signedQty: signed,
+        balanceAfter: after,
+        businessDate,
+        reason: input.reason ?? null,
+        note: input.note ?? null,
+        sourceType: input.sourceType ?? 'MANUAL',
+        sourceId: input.sourceId ?? null,
+        transferPairId: input.transferPairId ?? null,
+        createdById: actorId,
+        // One millisecond apart, so rows written together keep their order in
+        // every createdAt-sorted ledger view, as the one-by-one inserts did.
+        createdAt: new Date(base + index),
+      });
+      state.qty = after;
+
+      // Fires on the downward crossing only, and at most once per cooldown
+      // window. Without the transition check a kitchen issuing cabbage six
+      // times in an afternoon sends six identical messages and the manager
+      // mutes the number. The event goes in the outbox inside this
+      // transaction, so a rolled back stock write cannot leave a WhatsApp
+      // message behind.
+      let fired = false;
+      if (stock.reorderLevel !== null) {
+        const level = new Decimal(stock.reorderLevel);
+        const cooled =
+          state.lastAlertAt === null ||
+          Date.now() - state.lastAlertAt.getTime() >= LOW_STOCK_COOLDOWN_HOURS * 60 * 60 * 1000;
+        if (before.gte(level) && after.lt(level) && cooled) {
+          alerts.push({
+            eventKey: 'LOW_STOCK',
+            aggregateType: 'ItemStock',
+            aggregateId: stock.id,
+            payload: {
+              itemId: stock.itemId,
+              outletId: stock.outletId,
+              qtyOnHand: after.toFixed(3),
+              reorderLevel: level.toFixed(3),
+            },
+          });
+          state.lastAlertAt = new Date();
+          state.alerted = true;
+          fired = true;
+        }
+      }
+      raised.push(fired);
     }
-    if (after.lt(0) && NEGATIVE_BLOCKED.includes(input.type)) {
-      throw new DomainError(
-        HttpStatus.UNPROCESSABLE_ENTITY,
-        ERROR_CODES.INVENTORY_NEGATIVE_STOCK_BLOCKED,
-        `Only ${before.toFixed(3)} of ${item.name} on hand`,
-        { onHand: before.toFixed(3), requested: signed.abs().toFixed(3) },
-      );
-    }
 
-    const row = await this.repo.createTransaction(tx, {
-      itemId: input.itemId,
-      outletId: input.outletId,
-      type: input.type,
-      quantity: signed.abs(),
-      signedQty: signed,
-      balanceAfter: after,
-      businessDate,
-      reason: input.reason ?? null,
-      note: input.note ?? null,
-      sourceType: input.sourceType ?? 'MANUAL',
-      sourceId: input.sourceId ?? null,
-      transferPairId: input.transferPairId ?? null,
-      createdById: actorId,
+    const written = new Map(
+      (await this.repo.createTransactions(tx, rows)).map((r) => [r.id, r]),
+    );
+    await this.repo.writeBalances(
+      tx,
+      [...running.entries()].map(([k, s]) => ({
+        id: stocks.get(k)!.id,
+        qtyOnHand: s.qty,
+        alerted: s.alerted,
+      })),
+    );
+    if (alerts.length > 0) await this.repo.createOutboxEvents(tx, alerts);
+
+    return rows.map((planned, index) => {
+      const row = written.get(planned.id!)!;
+      return {
+        id: row.id,
+        itemId: row.itemId,
+        outletId: row.outletId,
+        type: row.type,
+        quantity: row.quantity.toFixed(3),
+        signedQty: row.signedQty.toFixed(3),
+        balanceAfter: row.balanceAfter.toFixed(3),
+        businessDate: inputs[index]!.businessDate,
+        reason: row.reason,
+        note: row.note,
+        sourceType: row.sourceType,
+        createdById: row.createdById,
+        createdAt: row.createdAt.toISOString(),
+        lowStockRaised: raised[index]!,
+      };
     });
-
-    await this.repo.setBalance(tx, stock.id, after);
-    const lowStockRaised = await this.maybeRaiseLowStock(tx, stock, before, after);
-
-    return {
-      id: row.id,
-      itemId: row.itemId,
-      outletId: row.outletId,
-      type: row.type,
-      quantity: row.quantity.toFixed(3),
-      signedQty: row.signedQty.toFixed(3),
-      balanceAfter: row.balanceAfter.toFixed(3),
-      businessDate: input.businessDate,
-      reason: row.reason,
-      note: row.note,
-      sourceType: row.sourceType,
-      createdById: row.createdById,
-      createdAt: row.createdAt.toISOString(),
-      lowStockRaised,
-    };
-  }
-
-  /**
-   * Fires on the downward crossing only, and at most once per cooldown window.
-   * Without the transition check a kitchen issuing cabbage six times in an
-   * afternoon sends six identical messages and the manager mutes the number.
-   * The event goes in the outbox inside this transaction, so a rolled back
-   * stock write cannot leave a WhatsApp message behind.
-   */
-  private async maybeRaiseLowStock(
-    tx: Prisma.TransactionClient,
-    stock: LockedStockRow,
-    before: Decimal,
-    after: Decimal,
-  ): Promise<boolean> {
-    if (stock.reorderLevel === null) return false;
-
-    const level = new Decimal(stock.reorderLevel);
-    if (!(before.gte(level) && after.lt(level))) return false;
-
-    const cooldownMs = LOW_STOCK_COOLDOWN_HOURS * 60 * 60 * 1000;
-    const cooled =
-      stock.lastAlertAt === null || Date.now() - stock.lastAlertAt.getTime() >= cooldownMs;
-    if (!cooled) return false;
-
-    await this.repo.createOutboxEvent(tx, {
-      eventKey: 'LOW_STOCK',
-      aggregateType: 'ItemStock',
-      aggregateId: stock.id,
-      payload: {
-        itemId: stock.itemId,
-        outletId: stock.outletId,
-        qtyOnHand: after.toFixed(3),
-        reorderLevel: level.toFixed(3),
-      },
-    });
-    await this.repo.markAlerted(tx, stock.id);
-    return true;
   }
 
   /**

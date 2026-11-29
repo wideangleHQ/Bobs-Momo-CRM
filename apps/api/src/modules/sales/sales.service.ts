@@ -10,7 +10,7 @@ import {
 } from '@bobs-momo/shared';
 import { DomainError } from '../../common/errors/domain.error';
 import { PrismaService } from '../../common/prisma/prisma.service';
-import { grantsFor } from '../../common/permissions';
+import { holds } from '../../common/permissions';
 import type { AuthedUser, RequestScope } from '../../common/types/request';
 
 const { Decimal } = Prisma;
@@ -318,7 +318,7 @@ function pick(patched: number | undefined, stored: Decimal): Decimal {
 }
 
 function canUnlock(user: AuthedUser): boolean {
-  return 'sales.entry.unlock' in grantsFor(user.roleKey);
+  return holds(user, 'sales.entry.unlock');
 }
 
 function toMoneyJson(row: EntryRow): Prisma.InputJsonValue {

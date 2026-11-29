@@ -32,12 +32,6 @@ export const NAV_ITEMS: NavItem[] = [
   },
   { href: '/shifts', label: 'Shifts', permission: 'workforce.shift.read', icon: 'calendar' },
   { href: '/leave', label: 'Leave', permission: 'workforce.leave.read', icon: 'leave' },
-  {
-    href: '/employees',
-    label: 'Employees',
-    permission: 'workforce.employee.read',
-    icon: 'users',
-  },
 
   // Stock and buying
   { href: '/inventory', label: 'Inventory', permission: 'inventory.stock.read', icon: 'box' },

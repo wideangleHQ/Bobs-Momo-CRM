@@ -1,5 +1,7 @@
 # Roles, permissions and outlet scope
 
+> **Amendment 1.3 (built 28 November 2026, not deployed).** This chapter describes the **nine-role model**, which now only authorizes accounts that have not been converted to positions, minus the Owner/Admin-only keys. The approved target design replaces it with two system roles (OWNER, ADMIN), dynamic business positions, per-user Grant/Deny overrides and module-specific outlet access: [Dashboard access control](14a-dashboard-access-control.md). Until that is built, this chapter stays accurate for the code, and its permission matrix remains the source that `scripts/gen-permissions.mjs` generates `permissions.ts` from. The matrix keys are also the permission catalogue of Amendment 1.3.
+
 FR-AUTH-002 says the system restricts module and outlet-level data access based
 on the assigned role, and that unauthorised API calls are rejected with 403. The
 SRS then defers the actual matrix to the design sprint. This chapter is that
@@ -9,6 +11,8 @@ permission key from it.
 
 Authentication, meaning who the caller is, is the previous chapter:
 [Authentication](13-authentication.md).
+
+> **Amendment 1.3 (approved architecture, not implemented, 28 November 2026).** The nine roles below become, at most, seed **positions** that the Owner can rename, reconfigure or archive ([section 17](14a-dashboard-access-control.md#17-database-logical-model-proposed-not-implemented)). Job titles stop being system roles.
 
 ## The nine people behind the nine roles
 
@@ -278,6 +282,8 @@ no key at all: they are unauthenticated, rate limited, and covered in the CRM
 chapter.
 
 ## Per-role summary
+
+> **Amendment 1.3 (approved architecture, not implemented, 28 November 2026).** Per-role summaries describe the current build only.
 
 ### Owner
 
@@ -565,6 +571,8 @@ boot, and any handler that is neither marked `@Public()` nor decorated with
 under-protected endpoint cannot reach production quietly.
 
 ## Permission storage
+
+> **Amendment 1.3 (approved architecture, not implemented, 28 November 2026).** The catalogue of keys stays in code, but which positions and users hold which keys becomes data managed on screen ([section 8](14a-dashboard-access-control.md#8-permission-catalogue)). The argument below against an administration screen no longer holds for that part.
 
 Permissions live in one TypeScript constant, compiled into the API bundle,
 versioned in git.

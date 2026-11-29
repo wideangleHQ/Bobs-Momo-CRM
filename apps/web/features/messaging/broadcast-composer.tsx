@@ -22,8 +22,8 @@ import {
 const MAX_BODY = 2000;
 
 // Scope ALL reaches staff at an outlet the sender may never have visited, so
-// the API restricts it to two roles. Hiding it here keeps the choice honest.
-const ALL_SCOPE_ROLES = ['OWNER', 'OPERATIONS_MANAGER'];
+// the API requires the broadcast permission at all outlets. Hiding the choice
+// here keeps it honest.
 
 export function BroadcastComposer() {
   const { user } = useSession();
@@ -62,7 +62,8 @@ export function BroadcastComposer() {
     },
   });
 
-  const canSendAll = user ? ALL_SCOPE_ROLES.includes(user.roleKey) : false;
+  // Messaging everyone needs the broadcast permission at all outlets.
+  const canSendAll = user?.permissions['messaging.broadcast.send'] === 'A';
   const outletOptions = outlets.data?.data ?? [];
   const departmentOptions = departments.data?.data ?? [];
 

@@ -3,13 +3,12 @@ import { randomUUID } from 'node:crypto';
 import type { Prisma, User } from '@prisma/client';
 import {
   ERROR_CODES,
-  PERMISSIONS,
   type AdminResetDto,
   type ChangePasswordDto,
   type LoginDto,
 } from '@bobs-momo/shared';
 import { DomainError } from '../../common/errors/domain.error';
-import { PERMISSION_HASHES } from '../../common/permissions';
+import { AccessService } from '../../common/access/access.service';
 import { env } from '../../config/env';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { RedisService } from '../../common/redis/redis.service';
@@ -30,8 +29,10 @@ const ROTATION_REPLAY_SECONDS = 5;
 // is not locked out by ordinary use.
 const IP_FAILURE_WINDOW_SECONDS = 15 * 60;
 
-// Roles whose outlet scope is computed at login instead of read from UserOutlet,
-// so opening outlet three does not need a data fix for these accounts.
+// Legacy roles whose outlet list is computed at login instead of read from
+// UserOutlet. Accounts governed by positions and module outlet access (and the
+// Owner and Admin) get every active outlet here: the token's outlet list is
+// only used for an account's own rows, and real scoping comes from AccessService.
 const ALL_OUTLET_ROLES = new Set(['OWNER', 'OPERATIONS_MANAGER']);
 
 export interface RequestCtx {
@@ -44,6 +45,11 @@ export interface TokenPair {
   refreshToken: string;
   expiresIn: number;
   mustReset: boolean;
+  /**
+   * The same profile GET /auth/me returns, so a page reload needs one request
+   * (refresh) before it can render, not two (refresh, then me).
+   */
+  user?: Awaited<ReturnType<AuthService['profile']>>;
 }
 
 type UserWithScope = User & {
@@ -67,6 +73,7 @@ export class AuthService {
     private readonly tokens: TokenService,
     private readonly redis: RedisService,
     private readonly outlets: OutletCacheService,
+    private readonly access: AccessService,
   ) {}
 
   async login(dto: LoginDto, ctx: RequestCtx) {
@@ -176,23 +183,37 @@ export class AuthService {
 
     const prepared = await this.prepareTokenPair(user);
 
-    await this.prisma.$transaction(
-      async (tx) => {
-        await this.repo.revokeToken(tx, row.id);
-        await this.repo.createRefreshToken(tx, {
-          userId: user.id,
-          tokenHash: prepared.tokenHash,
-          familyId: row.familyId,
-          expiresAt: prepared.expiresAt,
-          ip: ctx.ip,
-          userAgent: ctx.userAgent,
-        });
-      },
-      { maxWait: 10000, timeout: 15000 },
-    );
+    // The rotation (one atomic statement) and the profile read do not depend on
+    // each other, so they run side by side: the reload waits for the slower of
+    // the two, not their sum.
+    const [rotated, profile] = await Promise.all([
+      this.repo.rotateRefreshToken({
+        presentedId: row.id,
+        newId: randomUUID(),
+        tokenHash: prepared.tokenHash,
+        expiresAt: prepared.expiresAt,
+        userAgent: ctx.userAgent,
+        ip: ctx.ip,
+        now: new Date(),
+      }),
+      this.profile(user),
+    ]);
 
-    await this.redis.set(`auth:rot:${tokenHash}`, prepared.pair, ROTATION_REPLAY_SECONDS);
-    return prepared.pair;
+    if (!rotated) {
+      // Another request rotated this token between our read and our write
+      // (two tabs refreshing at once). Not theft: the winner stores its answer
+      // for a few seconds, so share it. The family is not revoked here.
+      for (let i = 0; i < 5; i++) {
+        const replay = await this.redis.get<TokenPair>(`auth:rot:${tokenHash}`);
+        if (replay) return replay;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      throw this.tokenError(ERROR_CODES.AUTH_TOKEN_INVALID, 'Sign in again');
+    }
+
+    const pair: TokenPair = { ...prepared.pair, user: profile };
+    await this.redis.set(`auth:rot:${tokenHash}`, pair, ROTATION_REPLAY_SECONDS);
+    return pair;
   }
 
   /** Idempotent. A second call with no cookie still succeeds. */
@@ -263,7 +284,12 @@ export class AuthService {
     return prepared.pair;
   }
 
-  async adminReset(dto: AdminResetDto, actor: AuthedUser, allowedOutletIds: string[], ctx: RequestCtx) {
+  /**
+   * Owner/Admin only (the key is not grantable). The Owner's password is never
+   * reset here: the Owner changes it with the current one, or goes through the
+   * recovery procedure.
+   */
+  async adminReset(dto: AdminResetDto, actor: AuthedUser, ctx: RequestCtx) {
     if (dto.userId === actor.sub) {
       throw DomainError.conflict(
         ERROR_CODES.COMMON_CONFLICT,
@@ -272,19 +298,19 @@ export class AuthService {
     }
 
     const target = (await this.repo.findUserById(dto.userId)) as UserWithScope | null;
-    // 404 rather than 403 for a user outside scope, same reasoning as OutletGuard.
     if (!target) throw DomainError.notFound();
-    if (!ALL_OUTLET_ROLES.has(actor.roleKey)) {
-      const overlap = target.outlets.some((o) => allowedOutletIds.includes(o.outletId));
-      if (!overlap) throw DomainError.notFound();
+    if (target.systemRole === 'OWNER') {
+      await this.refuseProtected(actor, target.id, 'auth.password.reset_other', ctx);
     }
 
-    const temporaryPassword = this.passwords.generateTemporary();
+    const temporaryPassword = dto.temporaryPassword ?? this.passwords.generateTemporary();
     const hash = await this.passwords.hash(temporaryPassword);
 
     await this.prisma.$transaction(async (tx) => {
       await this.repo.setPassword(tx, target.id, hash, true);
       await this.repo.revokeAllForUser(tx, target.id);
+      // Ends the target's current access token on its next request.
+      await this.access.bump(tx, [target.id]);
       await this.repo.writeAudit(tx, {
         actorId: actor.sub,
         actorLabel: actor.sub,
@@ -296,6 +322,8 @@ export class AuthService {
         userAgent: ctx.userAgent,
       });
     });
+
+    await this.access.forget([target.id]);
 
     // Returned exactly once, never logged, never persisted. Most floor staff
     // have no email and the manager is going to read it out loud.
@@ -313,24 +341,51 @@ export class AuthService {
     return this.profile(user);
   }
 
+  /**
+   * `permissions` is only what the browser needs to build navigation: the keys
+   * this account can use and their scope letter. Positions, overrides and
+   * where a permission comes from are never sent to the account itself.
+   */
   async profile(user: UserWithScope) {
     const { outletIds, scope } = await this.resolveScope(user);
+    const ctx = await this.access.context(user.id);
+    const permissions = Object.fromEntries(
+      Object.entries(ctx?.grants ?? {}).map(([key, g]) => [key, g.modifier]),
+    );
     return {
       id: user.id,
       username: user.username,
-      roleKey: user.roleKey,
+      roleKey: user.roleKey ?? '',
+      systemRole: user.systemRole,
       employeeId: user.employee?.id ?? null,
       fullName: user.employee?.fullName ?? user.username,
       outletIds,
       scope,
-      permissions: PERMISSIONS[user.roleKey] ?? {},
+      permissions,
     };
+  }
+
+  /** Audits a refused attempt on the protected Owner account, then refuses it. */
+  async refuseProtected(actor: AuthedUser, targetId: string, attempted: string, ctx: RequestCtx): Promise<never> {
+    await this.prisma.auditLog.create({
+      data: {
+        actorId: actor.sub,
+        actorLabel: actor.sub,
+        action: 'access.protected.refused',
+        entityType: 'User',
+        entityId: targetId,
+        after: { attempted } as Prisma.InputJsonValue,
+        ip: ctx.ip,
+        userAgent: ctx.userAgent,
+      },
+    });
+    throw new DomainError(HttpStatus.FORBIDDEN, ERROR_CODES.COMMON_FORBIDDEN, 'This account is protected');
   }
 
   private async resolveScope(
     user: UserWithScope,
   ): Promise<{ outletIds: string[]; scope: OutletScope }> {
-    if (ALL_OUTLET_ROLES.has(user.roleKey)) {
+    if (user.systemRole || user.accessManaged || ALL_OUTLET_ROLES.has(user.roleKey ?? '')) {
       return { outletIds: await this.outlets.activeOutletIds(), scope: 'ALL_OUTLETS' };
     }
     return { outletIds: user.outlets.map((o) => o.outletId), scope: 'OWN_OUTLET' };
@@ -342,11 +397,11 @@ export class AuthService {
     const { outletIds, scope } = await this.resolveScope(user);
     const accessToken = await this.tokens.signAccess({
       sub: user.id,
-      roleKey: user.roleKey,
+      roleKey: user.roleKey ?? '',
       employeeId: user.employee?.id ?? null,
       outletIds,
       scope,
-      permHash: PERMISSION_HASHES[user.roleKey] ?? '',
+      av: user.accessVersion,
       mustReset: user.mustReset,
     });
     const { token, tokenHash } = this.tokens.newRefreshToken();

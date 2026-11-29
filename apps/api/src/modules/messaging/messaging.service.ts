@@ -1,7 +1,6 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import {
-  ALL_SCOPE_ROLES,
   MESSAGING_ERRORS,
   paginate,
   type ListMessagesQuery,
@@ -132,11 +131,11 @@ export class MessagingService {
     user: AuthedUser,
     scope: RequestScope,
   ): Promise<MessageView & { recipientEstimate: number }> {
-    if (dto.scope === 'ALL' && !ALL_SCOPE_ROLES.some((r) => r === user.roleKey)) {
+    if (dto.scope === 'ALL' && !user.grants['messaging.broadcast.send']?.allOutlets) {
       throw new DomainError(
         HttpStatus.FORBIDDEN,
         MESSAGING_ERRORS.BROADCAST_SCOPE_FORBIDDEN,
-        'Only an owner or operations manager can message everyone',
+        'Only someone who can broadcast to every outlet can message everyone',
       );
     }
 

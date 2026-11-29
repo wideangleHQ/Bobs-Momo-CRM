@@ -628,3 +628,11 @@ Monday morning unless somebody happens to be reachable. For a two-outlet momo
 business this is a defensible position. It stops being defensible if the customer
 CRM grows into a real list of thousands of phone numbers, which is worth
 revisiting when it does.
+
+## Access-control security (Amendment 1.3)
+
+> **Amendment 1.3 (approved architecture, not implemented, 28 November 2026).** The security requirements for the new model (server-only authorization,
+Deny precedence, single protected Owner, Admin limits, temporary passwords, immediate
+effect of access changes, no secrets in audit) are in
+[section 20](14a-dashboard-access-control.md#20-security-requirements). Two current gaps it closes: a disabled
+user's access token works until expiry, and password resets can be done by four roles.

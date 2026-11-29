@@ -80,7 +80,7 @@ suite('database connection ceiling', () => {
     const redis = app.get(RedisService);
     const outlets = await probe.outlet.findMany({ where: { isActive: true }, select: { id: true } });
     const hash = createHash('sha1').update(outlets.map((o) => o.id).sort().join(',')).digest('hex').slice(0, 12);
-    const dashKey = `analytics:dash:owner:${hash}:${today}`;
+    const dashKey = `analytics:dash2:owner:${hash}:${today}`;
 
     let peak = 0;
     let sampling = true;
@@ -122,7 +122,7 @@ suite('database connection ceiling', () => {
     const redis = app.get(RedisService);
     const outlets = await probe.outlet.findMany({ where: { isActive: true }, select: { id: true } });
     const hash = createHash('sha1').update(outlets.map((o) => o.id).sort().join(',')).digest('hex').slice(0, 12);
-    await redis.del(`analytics:dash:owner:${hash}:${today}`);
+    await redis.del(`analytics:dash2:owner:${hash}:${today}`);
 
     let statements = 0;
     const events = app.get(PrismaService) as unknown as PrismaClient<Prisma.PrismaClientOptions, 'query'>;

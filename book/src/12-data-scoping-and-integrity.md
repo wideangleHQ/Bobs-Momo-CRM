@@ -7,6 +7,8 @@ three.
 
 ## Outlet scoping
 
+> **Amendment 1.3 (approved architecture, not implemented, 28 November 2026).** The allowed set becomes **per module**: a user can have Sales in one outlet and Inventory in another. The rules below (server-computed set, 404 for out-of-scope records) stay. See [section 11](14a-dashboard-access-control.md#11-module-specific-outlet-access).
+
 The rule is one sentence. Every operational query is filtered by an outlet id
 the caller is allowed to see, and the allowed set is computed by the server,
 never sent by the client.

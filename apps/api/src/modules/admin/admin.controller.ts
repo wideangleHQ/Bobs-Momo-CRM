@@ -12,38 +12,26 @@ import {
   Req,
 } from '@nestjs/common';
 import {
-  assignOutletsSchema,
-  assignRoleSchema,
   createCategorySchema,
   createDepartmentSchema,
   createOutletSchema,
   createUnitSchema,
-  createUserSchema,
-  disableUserSchema,
   listAuditQuery,
   listDepartmentsQuery,
-  listUsersQuery,
   updateCategorySchema,
   updateDepartmentSchema,
   updateOutletSchema,
   updateUnitSchema,
-  updateUserSchema,
-  type AssignOutletsDto,
-  type AssignRoleDto,
   type CreateCategoryDto,
   type CreateDepartmentDto,
   type CreateOutletDto,
   type CreateUnitDto,
-  type CreateUserDto,
-  type DisableUserDto,
   type ListAuditQuery,
   type ListDepartmentsQuery,
-  type ListUsersQuery,
   type UpdateCategoryDto,
   type UpdateDepartmentDto,
   type UpdateOutletDto,
   type UpdateUnitDto,
-  type UpdateUserDto,
 } from '@bobs-momo/shared';
 import { Scope } from '../../common/decorators/current-user.decorator';
 import { Permissions } from '../../common/decorators/permissions.decorator';
@@ -54,96 +42,14 @@ import { actorOf } from './audit-writer';
 import { AdminAuditService } from './audit.service';
 import { AdminOutletsService } from './outlets.service';
 import { AdminReferenceService } from './reference.service';
-import { AdminUsersService } from './users.service';
 
 @Controller('admin')
 export class AdminController {
   constructor(
-    private readonly users: AdminUsersService,
     private readonly outlets: AdminOutletsService,
     private readonly reference: AdminReferenceService,
     private readonly audit: AdminAuditService,
   ) {}
-
-  // ---- users -------------------------------------------------------------
-
-  @Get('users')
-  @Permissions('admin.user.read')
-  listUsers(
-    @Query(new ZodValidationPipe(listUsersQuery)) query: ListUsersQuery,
-    @Req() req: AuthedRequest,
-    @Scope() scope: RequestScope,
-  ) {
-    return this.users.list(query, actorOf(req), scope);
-  }
-
-  @Get('users/:id')
-  @Permissions('admin.user.read')
-  getUser(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Req() req: AuthedRequest,
-    @Scope() scope: RequestScope,
-  ) {
-    return this.users.get(id, actorOf(req), scope);
-  }
-
-  @Post('users')
-  @Permissions('admin.user.create')
-  @HttpCode(HttpStatus.CREATED)
-  createUser(
-    @Body(new ZodValidationPipe(createUserSchema)) dto: CreateUserDto,
-    @Req() req: AuthedRequest,
-    @Scope() scope: RequestScope,
-  ) {
-    return this.users.create(dto, actorOf(req), scope);
-  }
-
-  @Patch('users/:id')
-  @Permissions('admin.user.update')
-  updateUser(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Body(new ZodValidationPipe(updateUserSchema)) dto: UpdateUserDto,
-    @Req() req: AuthedRequest,
-    @Scope() scope: RequestScope,
-  ) {
-    return this.users.update(id, dto, actorOf(req), scope);
-  }
-
-  @Post('users/:id/disable')
-  @Permissions('admin.user.disable')
-  @HttpCode(HttpStatus.OK)
-  disableUser(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Body(new ZodValidationPipe(disableUserSchema)) dto: DisableUserDto,
-    @Req() req: AuthedRequest,
-    @Scope() scope: RequestScope,
-  ) {
-    return this.users.disable(id, dto, actorOf(req), scope);
-  }
-
-  @Post('users/:id/assign-role')
-  @Permissions('admin.user.assign_role')
-  @HttpCode(HttpStatus.OK)
-  assignRole(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Body(new ZodValidationPipe(assignRoleSchema)) dto: AssignRoleDto,
-    @Req() req: AuthedRequest,
-    @Scope() scope: RequestScope,
-  ) {
-    return this.users.assignRole(id, dto, actorOf(req), scope);
-  }
-
-  @Post('users/:id/assign-outlets')
-  @Permissions('admin.user.assign_outlet')
-  @HttpCode(HttpStatus.OK)
-  assignOutlets(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Body(new ZodValidationPipe(assignOutletsSchema)) dto: AssignOutletsDto,
-    @Req() req: AuthedRequest,
-    @Scope() scope: RequestScope,
-  ) {
-    return this.users.assignOutlets(id, dto, actorOf(req), scope);
-  }
 
   // ---- outlets and departments -------------------------------------------
 

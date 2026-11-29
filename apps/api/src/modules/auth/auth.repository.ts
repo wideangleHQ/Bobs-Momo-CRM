@@ -48,10 +48,6 @@ export class AuthRepository {
     });
   }
 
-  revokeToken(tx: Tx, id: string) {
-    return tx.refreshToken.update({ where: { id }, data: { revokedAt: new Date() } });
-  }
-
   revokeFamily(familyId: string) {
     return this.prisma.refreshToken.updateMany({
       where: { familyId, revokedAt: null },
@@ -64,6 +60,38 @@ export class AuthRepository {
       where: { userId, revokedAt: null },
       data: { revokedAt: new Date() },
     });
+  }
+
+  /**
+   * Revokes the presented token and issues its successor in ONE statement,
+   * which Postgres runs as a single atomic transaction: one round trip instead
+   * of BEGIN, UPDATE, INSERT, COMMIT. The update only matches a token that is
+   * still live, so of two simultaneous refreshes with the same token exactly
+   * one rotates; the other gets no row back.
+   *
+   * Dates are parameters (UTC from the app), never now(): these columns are
+   * timestamp without time zone and now() would be read in the session zone.
+   */
+  async rotateRefreshToken(input: {
+    presentedId: string;
+    newId: string;
+    tokenHash: string;
+    expiresAt: Date;
+    userAgent: string | null;
+    ip: string | null;
+    now: Date;
+  }): Promise<boolean> {
+    const rows = await this.prisma.$queryRaw<{ id: string }[]>`
+      WITH revoked AS (
+        UPDATE "RefreshToken" SET "revokedAt" = ${input.now}
+        WHERE "id" = ${input.presentedId}::uuid AND "revokedAt" IS NULL
+        RETURNING "userId", "familyId"
+      )
+      INSERT INTO "RefreshToken" ("id", "userId", "tokenHash", "familyId", "expiresAt", "userAgent", "ip", "createdAt")
+      SELECT ${input.newId}::uuid, "userId", ${input.tokenHash}, "familyId", ${input.expiresAt}, ${input.userAgent}, ${input.ip}, ${input.now}
+      FROM revoked
+      RETURNING "id"`;
+    return rows.length === 1;
   }
 
   createRefreshToken(tx: Tx, data: Prisma.RefreshTokenUncheckedCreateInput) {

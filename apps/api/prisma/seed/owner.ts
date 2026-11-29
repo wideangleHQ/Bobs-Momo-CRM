@@ -21,11 +21,15 @@ export async function seedOwner(prisma: PrismaClient): Promise<string | null> {
   const existing = await prisma.user.findUnique({ where: { username } });
   if (existing) return null;
 
+  // The protected Owner identity (Amendment 1.3). Only one may exist, so a
+  // second seeded owner-role account stays a plain legacy account.
+  const ownerExists = (await prisma.user.count({ where: { systemRole: 'OWNER' } })) > 0;
   await prisma.user.create({
     data: {
       username,
       passwordHash: await argon2.hash(password, { type: argon2.argon2id }),
       roleKey: 'OWNER',
+      systemRole: ownerExists ? null : 'OWNER',
       status: 'ACTIVE',
       mustReset: true,
     },

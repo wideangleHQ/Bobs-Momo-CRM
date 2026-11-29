@@ -11,7 +11,7 @@ which is the property that makes a staging test worth anything.
 |---|---|---|---|
 | Database | Postgres 15 in Docker, port 54322 | Supabase project `bobsmomo-staging`, pooler 6543 | Supabase project `bobsmomo-prod`, pooler 6543 |
 | Migrations run via | same container, port 54322 | `DIRECT_URL` port 5432, from CI | `DIRECT_URL` port 5432, from CI |
-| Redis | Redis 7 in Docker, port 63790 | Upstash free tier, separate DB | Upstash Fixed 250 MB |
+| Redis | Redis 7 in Docker, 127.0.0.1:6379 | Upstash free tier, separate DB | Upstash Fixed 250 MB |
 | Storage | Supabase staging bucket `task-proof-dev` | Supabase staging bucket `task-proof` | Supabase prod bucket `task-proof` |
 | WhatsApp | logging stub, nothing sent | logging stub, nothing sent | WhatsApp Cloud API, live |
 | Seed data | full seed, fake names | full seed, fake names | real master data only, no seed |

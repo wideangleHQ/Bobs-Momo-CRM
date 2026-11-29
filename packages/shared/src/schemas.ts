@@ -22,5 +22,8 @@ export type ChangePasswordDto = z.infer<typeof changePasswordSchema>;
 export const adminResetSchema = z.object({
   userId: z.string().uuid(),
   reason: z.string().trim().min(3).max(200),
+  // Typed by Owner/Admin (Amendment 1.3). Omitted: a passphrase is generated.
+  // Single-use: the user must change it at the next sign-in.
+  temporaryPassword: z.string().min(8, 'At least 8 characters').max(128).optional(),
 });
 export type AdminResetDto = z.infer<typeof adminResetSchema>;

@@ -243,6 +243,8 @@ notification exists.
 
 ## Employee identity decisions (Amendment 1.2, draft)
 
+> **Amendment 1.3 (approved architecture, not implemented, 28 November 2026).** Superseded for dashboard accounts by the decisions below. Employee-specific items stay open for the separate Employee scope.
+
 > **Amendment 1.2 (draft, pending approval)**. These are open. None has a Phase 1 default chosen; the build must not
 > assume one. Analysis: [identity analysis](../docs/identity/employee-identity-and-dashboard-accounts.md).
 
@@ -255,3 +257,21 @@ notification exists.
 | E | Owner management scope | HR can create employees; four roles can reset passwords; username is editable; three different employee-status eligibility rules | Confirm rights, editable fields and one status rule |
 | F | Role of an employee account | Every role includes self-service; no self-service-only role | Define, possibly a new role |
 | G | Login entry points | One `/login` page | Separate addresses or routing by account type |
+
+## Access-control decisions (Amendment 1.3, approved)
+
+> **Amendment 1.3 (approved architecture, not implemented, 28 November 2026).** These are business decisions, not design choices of this book. Full specification:
+[Dashboard access control](14a-dashboard-access-control.md).
+
+| ID | Decision |
+|---|---|
+| AC-D1 | Exactly two system roles: OWNER (one account, protected) and ADMIN (WideAngle, full access, cannot touch ownership). |
+| AC-D2 | Owner and Admin create and manage all dashboard accounts; usernames are chosen by them and unique. |
+| AC-D3 | Business positions are created and configured at run time; a user can hold several, a position can be held by several users. |
+| AC-D4 | Inherited permissions are the union of held positions' baselines; per-user Grant and Deny overrides; Deny always wins. |
+| AC-D5 | Outlet access is configured per module, independently of positions. |
+| AC-D6 | Authorization is enforced on the server for every request. |
+| AC-D7 | Initial and reset passwords are temporary (example `password1234`) and must be changed at first sign-in. |
+| AC-D8 | Only Owner and Admin can view permission configurations; no "My access" screen. |
+| AC-D9 | Accounts are disabled, never deleted; all access changes are audited. |
+| AC-D10 | Employee Management is outside this revision. |
